@@ -227,7 +227,8 @@ details.controls { border-top: 1px solid var(--border); margin-top: 12px; paddin
       <section class="card">
         <h2>Скорость <span class="right" id="speed-note"></span></h2>
         <div class="hero" id="gen-live">—<span class="unit">ток/с</span></div>
-        <div class="small sec" id="live-label">общая скорость генерации</div>
+        <div class="small sec" id="live-label">Общая скорость генерации</div>
+        <div class="small sec" id="parallel-prefill"></div>
         <div class="spark-wrap"><svg class="spark" id="spark-gen" preserveAspectRatio="none"></svg><div class="tip"></div></div>
         <div style="height:10px"></div>
         <div class="kv" id="speed-kv"></div>
@@ -312,7 +313,7 @@ details.controls { border-top: 1px solid var(--border); margin-top: 12px; paddin
 const $ = id => document.getElementById(id);
 const chartWindow = 5 * 60 * 1000;
 const clockTime = new Intl.DateTimeFormat("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
-const hist = { gen: [], cpu: [], pwr: [], gpu: {} };
+const hist = { gen: [], prefill: [], cpu: [], pwr: [], gpu: {} };
 let last = null, timer = null, failCount = 0;
 
 function el(tag, attrs, ...kids) {
@@ -453,7 +454,10 @@ function switchTo(name) {
 
 function render(d) {
   const p = d.proxy, b = d.backend || {}, sys = d.system;
-  if (last && (last.proxy.current !== p.current || last.proxy.pid !== p.pid)) hist.gen.length = 0;
+  if (last && (last.proxy.current !== p.current || last.proxy.pid !== p.pid)) {
+    hist.gen.length = 0;
+    hist.prefill.length = 0;
+  }
   if (!last || last.now !== d.now) {
     gapAt = gapBeforeNext || (last && d.now - last.now > 15000) ? d.now : null;
     gapBeforeNext = false;
@@ -541,11 +545,15 @@ function renderModel(d) {
 
 function renderSpeed(d) {
   const b = d.backend || {}, p = d.proxy;
-  const live = b.gen_live_tps;
-  addSample(hist.gen, d.now, p.current ? live : null);
-  put("gen-live", live === undefined || live === null ? "—" : nf(live, live < 100 ? 1 : 0), el("span", { class: "unit" }, "ток/с"));
-  $("live-label").textContent = p.current && live == null ? "Скорость пока неизвестна" : "Общая скорость генерации";
-  spark($("spark-gen"), hist.gen, 0, v => nf(v, 1) + " ток/с");
+  const reading = b.prompting > 0 && !b.generating;
+  const live = reading ? b.prefill_live_tps : b.gen_live_tps;
+  addSample(hist.gen, d.now, p.current ? b.gen_live_tps : null);
+  addSample(hist.prefill, d.now, p.current && b.prompting ? b.prefill_live_tps : null);
+  put("gen-live", nf(live, live < 100 ? 1 : 0), el("span", { class: "unit" }, "ток/с"));
+  const label = reading ? "Чтение промпта · новые токены" : "Общая скорость генерации";
+  $("live-label").textContent = label + (p.current && live == null ? " · нет замера" : "");
+  $("parallel-prefill").textContent = b.prompting && b.generating ? "Чтение промпта · " + (b.prefill_live_tps == null ? "нет замера" : nf(b.prefill_live_tps, 1) + " ток/с") : "";
+  spark($("spark-gen"), reading ? hist.prefill : hist.gen, 0, v => nf(v, 1) + " ток/с");
 
   const kv = [];
   const L = p.last;
@@ -585,6 +593,7 @@ function renderTasks(d) {
     if (b.processing > b.generating + b.prompting) summary.push("фаза неизвестна");
   }
   if (hasActivity && b.generating && b.gen_live_tps != null) summary.push(nf(b.gen_live_tps, 1) + " ток/с");
+  if (hasActivity && b.prompting && !b.generating && b.prefill_live_tps != null) summary.push(nf(b.prefill_live_tps, 1) + " ток/с");
   $("task-summary").textContent = summary.join(" · ");
   const activeRequests = d.requests?.active || [];
   const clients = [...new Set(activeRequests.map(r => r.client || "не указан"))];
@@ -783,14 +792,14 @@ function renderRequests(d) {
     if (x.status >= 400) return el("span", { class: "state" }, el("span", { class: "dot " + (x.status >= 500 ? "critical" : "serious") }), x.status);
     return x.status || "—";
   };
-  const headings = ["Начало", "Клиент", "Запрос", "Модель", "Статус", "Ожидание модели", "До первых данных", "Всего", "Ответ"];
+  const headings = ["Начало", "Клиент", "Запрос", "Модель", "Статус", "Вход, ток.", "Префилл, ток/с", "Генерация, ток/с", "Ожидание модели", "До первых данных", "Всего", "Ответ"];
   put("requests", el("table", {},
     el("thead", {}, el("tr", {}, headings.map((name, i) => el("th", { scope: "col", class: i >= 5 ? "num" : "" }, name)))),
     el("tbody", {}, rows.map(x => {
       const cells = [
         clockTime.format(x.start),
         el("span", { class: "client-label", title: x.client || "" }, x.client || "не указан"),
-        x.method + " " + x.path, x.model || "—", status(x),
+        x.method + " " + x.path, x.model || "—", status(x), nf(x.input_tokens), nf(x.prefill_tps, 1), nf(x.decode_tps, 1),
         x.wait_ms > 0 || x.phase === "waiting" ? ms(x.wait_ms) : "—",
         x.first_data_ms == null ? "—" : ms(x.first_data_ms),
         ms(x.dur_ms), x.active ? "—" : bytes(x.bytes)

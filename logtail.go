@@ -246,6 +246,7 @@ func logLabel(value string) string {
 }
 
 type reqEntry struct {
+	inferenceStats
 	Client      string `json:"client,omitempty"`
 	Phase       string `json:"phase,omitempty"`
 	waitStart   time.Time

@@ -136,24 +136,25 @@ type proxyStats struct {
 }
 
 type backendStats struct {
-	Error        string        `json:"error,omitempty"`
-	Engine       string        `json:"engine,omitempty"` // "strata" — бэкенд не llama-server
-	Metrics      bool          `json:"metrics"`          // --metrics включён
-	SlotsAPI     bool          `json:"slots_api"`
-	Processing   int           `json:"processing"`
-	Prompting    int           `json:"prompting"`
-	Generating   int           `json:"generating"`
-	Deferred     int           `json:"deferred"`
-	PromptTotal  float64       `json:"prompt_tokens_total"`
-	GenTotal     float64       `json:"gen_tokens_total"`
-	PromptAvgTPS float64       `json:"prompt_avg_tps"`
-	GenAvgTPS    float64       `json:"gen_avg_tps"`
-	GenLiveTPS   *float64      `json:"gen_live_tps"`
-	Slots        []slotStats   `json:"slots"`
-	Props        *backendProps `json:"props,omitempty"`
-	CPUPct       *float64      `json:"cpu_pct"` // % одного ядра
-	RSS          uint64        `json:"rss"`
-	last         *reqTimings   // последний запрос по данным самого бэкенда (Strata)
+	Error          string        `json:"error,omitempty"`
+	Engine         string        `json:"engine,omitempty"` // "strata" — бэкенд не llama-server
+	Metrics        bool          `json:"metrics"`          // --metrics включён
+	SlotsAPI       bool          `json:"slots_api"`
+	Processing     int           `json:"processing"`
+	Prompting      int           `json:"prompting"`
+	Generating     int           `json:"generating"`
+	Deferred       int           `json:"deferred"`
+	PromptTotal    float64       `json:"prompt_tokens_total"`
+	GenTotal       float64       `json:"gen_tokens_total"`
+	PromptAvgTPS   float64       `json:"prompt_avg_tps"`
+	GenAvgTPS      float64       `json:"gen_avg_tps"`
+	PrefillLiveTPS *float64      `json:"prefill_live_tps"`
+	GenLiveTPS     *float64      `json:"gen_live_tps"`
+	Slots          []slotStats   `json:"slots"`
+	Props          *backendProps `json:"props,omitempty"`
+	CPUPct         *float64      `json:"cpu_pct"` // % одного ядра
+	RSS            uint64        `json:"rss"`
+	last           *reqTimings   // последний запрос по данным самого бэкенда (Strata)
 }
 
 type slotStats struct {

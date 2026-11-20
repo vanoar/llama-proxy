@@ -26,6 +26,7 @@ type strataDoc struct {
 		TokS         *float64 `json:"tok_s"`
 		Parallel     int      `json:"parallel"`
 		Running      int      `json:"running"`
+		PrefillRate  *float64 `json:"prefill_tok_s_mean"`
 		OutsideSlots int      `json:"outside_slots"`
 		Waiting      int      `json:"waiting"`
 		Slots        []struct {
@@ -80,6 +81,11 @@ func applyStrata(b *backendStats, body []byte) bool {
 			return "gen"
 		}
 		return "unknown"
+	}
+	// Strata reports one engine-level mean on newly read (uncached) tokens.
+	// Do not attribute it to individual parallel slots.
+	if lv.State == "reading" && lv.PrefillRate != nil && *lv.PrefillRate >= 0 {
+		b.PrefillLiveTPS = lv.PrefillRate
 	}
 	slotGen := false
 	for _, s := range lv.Slots {

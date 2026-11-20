@@ -716,7 +716,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sw := &statusWriter{ResponseWriter: w}
 	w = sw
 	var entry *reqEntry
-	if logRequest(r) {
+	if s.reqs != nil && logRequest(r) {
 		client := logLabel(r.Header.Get("X-Client-Name"))
 		if client == "" {
 			client = logLabel(r.UserAgent())
@@ -730,7 +730,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
-		defer func() { s.reqs.end(entry, sw.status, sw.n) }()
+		defer func() {
+			if sw.observer != nil {
+				stats := sw.observer.finish()
+				s.reqs.update(entry, func(e *reqEntry) { e.inferenceStats = stats })
+			}
+			s.reqs.end(entry, sw.status, sw.n)
+		}()
 	}
 
 	var body []byte
@@ -814,6 +820,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	log.Printf("%s %s -> backend (model=%s)", r.Method, r.URL.RequestURI(), fwdModel)
 	if counted {
 		defer s.uncountInflight()
+	}
+	if entry != nil && r.Method == http.MethodPost {
+		switch strings.TrimSuffix(r.URL.Path, "/") {
+		case "/v1/chat/completions", "/v1/completions", "/completion", "/v1/responses", "/v1/messages":
+			sw.observer = &responseObserver{}
+		}
 	}
 	s.proxy.ServeHTTP(w, r)
 }

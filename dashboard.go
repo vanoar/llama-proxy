@@ -246,6 +246,7 @@ type statusWriter struct {
 	http.ResponseWriter
 	status    int
 	n         int64
+	observer  *responseObserver
 	firstData func()
 }
 
@@ -264,6 +265,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	if n > 0 && w.firstData != nil {
 		w.firstData()
 		w.firstData = nil
+	}
+	if n > 0 && w.observer != nil && w.status >= 200 && w.status < 300 {
+		w.observer.observe(b[:n], w.Header())
 	}
 	w.n += int64(n)
 	return n, err
