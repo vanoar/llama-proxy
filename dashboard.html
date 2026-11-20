@@ -47,7 +47,7 @@
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--page); color: var(--text-primary);
-  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 14px/1.45 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-variant-numeric: tabular-nums;
 }
 a { color: var(--link); }
@@ -60,7 +60,7 @@ header h1 { font-size: 16px; margin: 0; font-weight: 650; }
 header .sub { color: var(--text-secondary); font-size: 13px; }
 header .spacer { flex: 1; }
 main { padding: 16px 20px 40px; display: grid; gap: 16px; max-width: 1600px; margin: 0 auto; }
-.row { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.row { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
 .card {
   background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
   padding: 14px 16px; min-width: 0;
@@ -79,10 +79,7 @@ main { padding: 16px 20px 40px; display: grid; gap: 16px; max-width: 1600px; mar
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 13px; }
 .kv > :nth-child(odd) { color: var(--text-secondary); }
 .kv > :nth-child(even) { text-align: right; }
-.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
-.tile { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
-.tile .v { font-size: 22px; font-weight: 650; }
-.tile .l { font-size: 12px; color: var(--text-secondary); }
+.task-detail { margin-top: 8px; }
 .meter { margin: 6px 0 8px; }
 .meter .top { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
 .meter .top span:first-child { color: var(--text-secondary); }
@@ -128,7 +125,7 @@ tr:last-child td { border-bottom: 0; }
 td.num, th.num { text-align: right; }
 .cores { display: flex; flex-wrap: wrap; gap: 2px; margin: 8px 0; }
 .core { width: 12px; height: 18px; border-radius: 2px; background: var(--track); }
-.gpus { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.gpus { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
 .gpu-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
 .spark { width: 100%; height: 44px; display: block; margin-top: 6px; }
@@ -157,7 +154,42 @@ pre.log {
 }
 .empty { color: var(--text-muted); font-size: 13px; padding: 6px 0; }
 .scroll-x { overflow-x: auto; }
-@media (max-width: 600px) { .tiles { grid-template-columns: repeat(2, 1fr); } main, header { padding-left: 10px; padding-right: 10px; } }
+main > section { min-width: 0; scroll-margin-top: 96px; }
+.section-head { margin-bottom: 10px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; }
+.section-head h2 { font-size: 20px; letter-spacing: -.025em; margin: 0; }
+.section-head .sub { color: var(--text-secondary); font-size: 13px; }
+nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+nav a { color: var(--text-secondary); text-underline-offset: 4px; }
+nav a:hover, nav a:focus-visible { color: var(--link); }
+main { gap: 24px; }
+.task-card { border-top: 3px solid var(--series-1); }
+#task-summary { line-height: 1.25; margin-bottom: 6px; }
+#queues { font-size: 14px; }
+#active-clients { overflow-wrap: anywhere; }
+.task-detail:empty { display: none; }
+details.controls { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px; }
+.controls summary { color: var(--link); text-transform: none; font-size: 14px; letter-spacing: normal; }
+.kv, .big, .pill, .right { overflow-wrap: anywhere; }
+.client-label { display: block; max-width: 21ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#requests thead th { background: var(--surface-2); }
+#requests tbody tr:hover { background: var(--surface-2); }
+#requests td { padding: 7px 6px; }
+#requests td.num { white-space: nowrap; }
+@media (max-width: 700px) {
+  header { position: static; gap: 8px; }
+  main, header { padding-left: 12px; padding-right: 12px; }
+  main > section { scroll-margin-top: 10px; }
+  .card h2 { flex-wrap: wrap; }
+  #requests table, #requests tbody { display: block; }
+  #requests thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #requests tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; border-bottom: 1px solid var(--border); padding: 10px 0; }
+  #requests tr:last-child { border: 0; }
+  #requests td { display: block; padding: 0; border: 0; text-align: left; overflow-wrap: anywhere; }
+  #requests td::before { display: block; content: attr(data-label); color: var(--text-secondary); font-size: 11px; }
+  #requests .client-label { white-space: normal; }
+  #requests td:nth-child(3) { grid-column: 1 / -1; }
+  .row, .gpus { grid-template-columns: minmax(0, 1fr); }
+}
 </style>
 </head>
 <body>
@@ -165,8 +197,9 @@ pre.log {
   <h1>llama-proxy</h1>
   <span class="sub" id="host"></span>
   <span class="pill" id="state"><span class="dot idle"></span><span>загрузка…</span></span>
+  <span class="sub" id="sample-time"></span>
   <span class="spacer"></span>
-  <a class="btn off" id="ui-link" target="_blank" rel="noopener">Web UI llama-server ↗</a>
+  <a class="btn off" id="ui-link" target="_blank" rel="noopener">Интерфейс бэкенда ↗</a>
   <label class="sub">обновление
     <select class="btn" id="interval">
       <option value="1000">1 с</option>
@@ -177,85 +210,98 @@ pre.log {
   </label>
 </header>
 <main>
-  <div class="row">
-    <section class="card" id="model-card">
-      <h2>Модель <span class="right" id="model-uptime"></span></h2>
-      <div class="big" id="cur-model">—</div>
-      <div class="small muted" id="cur-meta"></div>
-      <div id="phase"></div>
-      <div class="models" id="models"></div>
-      <div style="margin-top:10px; display:flex; gap:8px; align-items:center">
-        <button class="btn" id="unload">Выгрузить модель</button>
-        <span class="small muted">освободить VRAM; следующий запрос загрузит модель снова</span>
-      </div>
-    </section>
+  <nav aria-label="Разделы дашборда"><a href="#overview">Модель</a><a href="#accelerators">Видеокарты</a><a href="#system-section">Система</a><a href="#journal">Запросы</a></nav>
+  <section id="overview" aria-labelledby="overview-title">
+    <div class="section-head"><h2 id="overview-title">Работа модели</h2></div>
+    <div class="row">
+      <section class="card task-card">
+        <h2>Сейчас <span class="right" id="slots-note"></span></h2>
+        <div class="big" id="task-summary">—</div>
+        <div class="small sec" id="queues"></div>
+        <div class="small sec task-detail" id="active-clients"></div>
+        <div class="task-detail" id="solo"></div>
+        <div class="small sec task-detail" id="batch"></div>
+        <div class="scroll-x" id="slots"></div>
+      </section>
 
-    <section class="card">
-      <h2>Скорость <span class="right" id="speed-note"></span></h2>
-      <div class="hero" id="gen-live">—<span class="unit">ток/с</span></div>
-      <div class="small sec">генерация сейчас (все слоты)</div>
-      <div class="spark-wrap"><svg class="spark" id="spark-gen" preserveAspectRatio="none"></svg><div class="tip"></div></div>
-      <div style="height:10px"></div>
-      <div class="kv" id="speed-kv"></div>
-    </section>
+      <section class="card">
+        <h2>Скорость <span class="right" id="speed-note"></span></h2>
+        <div class="hero" id="gen-live">—<span class="unit">ток/с</span></div>
+        <div class="small sec" id="live-label">общая скорость генерации</div>
+        <div class="spark-wrap"><svg class="spark" id="spark-gen" preserveAspectRatio="none"></svg><div class="tip"></div></div>
+        <div style="height:10px"></div>
+        <div class="kv" id="speed-kv"></div>
+      </section>
 
-    <section class="card">
-      <h2>Задачи <span class="right" id="slots-note"></span></h2>
-      <div class="tiles">
-        <div class="tile"><div class="v" id="t-prompt">—</div><div class="l">обработка промпта</div></div>
-        <div class="tile"><div class="v" id="t-gen">—</div><div class="l">генерация</div></div>
-        <div class="tile"><div class="v" id="t-deferred">—</div><div class="l">очередь бэкенда</div></div>
-        <div class="tile"><div class="v" id="t-queued">—</div><div class="l">ждут в прокси</div></div>
-      </div>
-      <div class="scroll-x" id="slots"></div>
-    </section>
-  </div>
+      <section class="card" id="model-card">
+        <h2>Модель <span class="right" id="model-uptime"></span></h2>
+        <div class="big" id="cur-model">—</div>
+        <div class="small muted" id="cur-meta"></div>
+        <div id="phase"></div>
+        <details class="controls"><summary>Управление моделями</summary>
+          <div class="models" id="models"></div>
+          <div style="margin-top:10px; display:flex; gap:8px; align-items:center">
+            <button class="btn" id="unload">Выгрузить модель</button>
+            <span class="small muted">освободить VRAM; следующий запрос загрузит модель снова</span>
+          </div>
+        </details>
+      </section>
+    </div>
+  </section>
 
-  <div class="gpus" id="gpus"></div>
+  <section id="accelerators" aria-labelledby="gpu-title">
+    <div class="section-head"><h2 id="gpu-title">Видеокарты</h2><span class="sub" id="gpu-summary"></span></div>
+    <div class="gpus" id="gpus"></div>
+  </section>
 
-  <div class="row">
-    <section class="card" id="power-card">
-      <h2>Энергопотребление <span class="right">оценка</span></h2>
-      <div class="hero" id="pwr-total">—<span class="unit">Вт</span></div>
-      <div class="small sec" id="pwr-sub">от розетки</div>
-      <div class="spark-wrap"><svg class="spark" id="spark-pwr" preserveAspectRatio="none"></svg><div class="tip"></div></div>
-      <div class="stack" id="pwr-stack" role="img"></div>
-      <div class="legend" id="pwr-legend"></div>
-      <div class="small muted" id="pwr-note" style="margin-top:8px"></div>
-    </section>
+  <section id="system-section" aria-labelledby="system-title">
+    <div class="section-head"><h2 id="system-title">Система</h2></div>
+    <div class="row">
+      <section class="card" id="power-card">
+        <h2>Энергопотребление <span class="right">оценка</span></h2>
+        <div class="hero" id="pwr-total">—<span class="unit">Вт</span></div>
+        <div class="small sec" id="pwr-sub">от розетки</div>
+        <div class="spark-wrap"><svg class="spark" id="spark-pwr" preserveAspectRatio="none"></svg><div class="tip"></div></div>
+        <div class="stack" id="pwr-stack" role="img"></div>
+        <div class="legend" id="pwr-legend"></div>
+        <div class="small muted" id="pwr-note" style="margin-top:8px"></div>
+      </section>
 
-    <section class="card">
-      <h2>Процессор <span class="right" id="cpu-model"></span></h2>
-      <div style="display:flex; align-items:baseline; gap:16px">
-        <div class="hero" id="cpu-pct">—<span class="unit">%</span></div>
-        <div class="sec small" id="cpu-load"></div>
-        <div class="sec small" id="cpu-temp" style="margin-left:auto"></div>
-      </div>
-      <div class="spark-wrap"><svg class="spark" id="spark-cpu" preserveAspectRatio="none"></svg><div class="tip"></div></div>
-      <div class="cores" id="cores"></div>
-      <div class="small muted" id="cores-note"></div>
-    </section>
+      <section class="card">
+        <h2>Процессор <span class="right" id="cpu-model"></span></h2>
+        <div style="display:flex; align-items:baseline; gap:16px">
+          <div class="hero" id="cpu-pct">—<span class="unit">%</span></div>
+          <div class="sec small" id="cpu-load"></div>
+          <div class="sec small" id="cpu-temp" style="margin-left:auto"></div>
+        </div>
+        <div class="spark-wrap"><svg class="spark" id="spark-cpu" preserveAspectRatio="none"></svg><div class="tip"></div></div>
+        <div class="cores" id="cores"></div>
+        <div class="small muted" id="cores-note"></div>
+      </section>
 
-    <section class="card">
-      <h2>Память и процессы</h2>
-      <div id="mem"></div>
-      <div class="kv" id="procs" style="margin-top:10px"></div>
-    </section>
+      <section class="card">
+        <h2>Память и процессы</h2>
+        <div id="mem"></div>
+        <div class="kv" id="procs" style="margin-top:10px"></div>
+      </section>
 
-    <section class="card">
-      <h2>Температуры</h2>
-      <div class="temps" id="temps"></div>
-    </section>
-  </div>
+      <section class="card">
+        <h2>Температуры <span class="right" id="temps-time"></span></h2>
+        <div class="temps" id="temps"></div>
+      </section>
+    </div>
 
-  <section class="card">
-    <h2>Запросы через прокси <span class="right" id="req-note"></span></h2>
-    <div class="scroll-x" id="requests"></div>
+  </section>
+  <section id="journal" aria-labelledby="journal-title">
+    <div class="section-head"><h2 id="journal-title">Запросы через прокси</h2><span class="sub" id="req-note"></span></div>
+    <div class="card">
+      <div class="scroll-x" id="requests"></div>
+    </div>
   </section>
 
   <section class="card">
     <details id="log-details">
-      <summary>Лог llama-server</summary>
+      <summary>Лог бэкенда</summary>
       <pre class="log" id="log"></pre>
     </details>
   </section>
@@ -264,7 +310,8 @@ pre.log {
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const HIST = 150;
+const chartWindow = 5 * 60 * 1000;
+const clockTime = new Intl.DateTimeFormat("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const hist = { gen: [], cpu: [], pwr: [], gpu: {} };
 let last = null, timer = null, failCount = 0;
 
@@ -281,7 +328,7 @@ function el(tag, attrs, ...kids) {
 }
 function put(id, ...kids) { const n = $(id); n.replaceChildren(...kids.flat().filter(k => k !== null && k !== undefined).map(k => k instanceof Node ? k : String(k))); }
 const nf = (v, d = 0) => v === null || v === undefined || Number.isNaN(v) ? "—" : Number(v).toLocaleString("ru-RU", { maximumFractionDigits: d, minimumFractionDigits: d });
-function gib(b) { return b ? nf(b / 1073741824, 1) + " ГиБ" : "—"; }
+function gib(b) { return b != null ? nf(b / 1073741824, 1) + " ГиБ" : "—"; }
 function bytes(b) {
   if (b === null || b === undefined) return "—";
   const u = ["Б", "КиБ", "МиБ", "ГиБ"]; let i = 0;
@@ -298,13 +345,22 @@ function dur(s) {
   return Math.floor(s / 86400) + " д " + Math.floor(s % 86400 / 3600) + " ч";
 }
 function ms(v) { return v >= 1000 ? nf(v / 1000, 1) + " с" : nf(v) + " мс"; }
-function push(arr, v) { arr.push(v); if (arr.length > HIST) arr.shift(); }
+let gapBeforeNext = false;
+let gapAt = null;
+
+function addSample(series, at, value) {
+  const prev = series.at(-1);
+  if (prev && prev.at === at) return;
+  if (prev && prev.at > at) series.length = 0;
+  while (series.length && series[0].at < at - chartWindow) series.shift();
+  series.push({ at, value, gap: at === gapAt });
+}
 
 function meter(label, value, pct, extra) {
   const p = Math.max(0, Math.min(100, pct || 0));
   return el("div", { class: "meter" },
     el("div", { class: "top" }, el("span", {}, label), el("span", {}, value)),
-    el("div", { class: "track", role: "meter", "aria-valuenow": Math.round(p), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": label },
+    pct == null ? null : el("div", { class: "track", role: "meter", "aria-valuenow": Math.round(p), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": label },
       el("div", { class: "fill", style: "width:" + p + "%" })),
     extra || null);
 }
@@ -323,41 +379,52 @@ function tempNode(c, max, crit) {
   return el("span", { class: "state" }, st ? el("span", { class: "dot " + st[0] }) : null, nf(c) + " °C", st ? el("span", { class: "small sec" }, st[1]) : null);
 }
 
-// Спарклайн: тонкая линия 2px + лёгкая заливка, hover-подсказка со значением.
+// Все графики используют одно окно по времени серверного снимка.
 function spark(svg, data, max, fmt) {
   const w = svg.clientWidth || 300, h = svg.clientHeight || 44;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-  svg._data = data; svg._fmt = fmt;
-  if (data.length < 2) { svg.replaceChildren(); return; }
-  // max задан (проценты) — шкала до него; иначе запас 20% над максимумом
-  const top = max ? Math.max(max, ...data.map(d => d ?? 0)) : Math.max(...data.map(d => d ?? 0), 1) * 1.2;
-  // пока точек мало — растягиваем на минимум 30, дальше окно сдвигается
-  const step = w / (Math.max(data.length, 30) - 1), x0 = w - (data.length - 1) * step;
-  const pts = data.map((v, i) => [x0 + i * step, h - 2 - ((v ?? 0) / top) * (h - 4)]);
-  const line = pts.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+  const until = last.now, from = until - chartWindow;
+  const x = at => (at - from) / chartWindow * w;
+  const peak = max || Math.max(1, ...data.map(p => p.value ?? 0)) * 1.2;
   const ns = "http://www.w3.org/2000/svg";
-  const area = document.createElementNS(ns, "polygon");
-  area.setAttribute("points", `${x0},${h} ${line} ${pts[pts.length - 1][0]},${h}`);
-  area.setAttribute("fill", "var(--series-1)"); area.setAttribute("fill-opacity", "0.12");
-  const pl = document.createElementNS(ns, "polyline");
-  pl.setAttribute("points", line); pl.setAttribute("fill", "none");
-  pl.setAttribute("stroke", "var(--series-1)"); pl.setAttribute("stroke-width", "2");
-  pl.setAttribute("stroke-linejoin", "round"); pl.setAttribute("vector-effect", "non-scaling-stroke");
-  svg.replaceChildren(area, pl);
-  if (!svg._hover) {
-    svg._hover = true;
-    const tip = svg.parentNode.querySelector(".tip");
-    svg.addEventListener("mousemove", ev => {
-      const d = svg._data; if (!d || d.length < 2) return;
-      const r = svg.getBoundingClientRect(), st = r.width / (Math.max(d.length, 30) - 1);
-      const i = Math.round((ev.clientX - r.left - (r.width - (d.length - 1) * st)) / st);
-      if (i < 0 || i >= d.length) { tip.style.display = "none"; return; }
-      const ago = (d.length - 1 - i) * (curInterval() / 1000);
-      tip.textContent = svg._fmt(d[i]) + (ago ? " · " + dur(ago) + " назад" : " · сейчас");
-      tip.style.left = (ev.clientX - r.left) + "px"; tip.style.top = "6px"; tip.style.display = "block";
-    });
-    svg.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  const line = document.createElementNS(ns, "path");
+  const coords = [];
+  let previous = null;
+  for (const point of data) {
+    if (point.value != null) {
+      const px = x(point.at).toFixed(2);
+      const py = (h - 2 - point.value / peak * (h - 4)).toFixed(2);
+      if (!previous || point.gap) coords.push(`M${px},${py} l0,0`);
+      else coords.push(`L${px},${py}`);
+    }
+    previous = point.value == null ? null : point;
   }
+  line.setAttribute("d", coords.join(" "));
+  line.setAttribute("stroke", "var(--series-1)");
+  line.setAttribute("stroke-width", "2");
+  line.setAttribute("stroke-linecap", "round");
+  line.setAttribute("stroke-linejoin", "round");
+  line.setAttribute("fill", "none");
+  svg.replaceChildren(line);
+
+  const tip = svg.parentNode.querySelector(".tip");
+  tip.style.display = "none";
+  svg.onmousemove = ev => {
+    const r = svg.getBoundingClientRect();
+    const localX = ev.clientX - r.left;
+    const at = from + localX / r.width * chartWindow;
+    let nearest = null;
+    for (const point of data) {
+      if (!nearest || Math.abs(point.at - at) < Math.abs(nearest.at - at)) nearest = point;
+    }
+    if (!nearest || nearest.value == null || Math.abs(x(nearest.at) - localX) > 6) {
+      tip.style.display = "none";
+      return;
+    }
+    tip.textContent = fmt(nearest.value) + " · " + clockTime.format(nearest.at);
+    tip.style.left = x(nearest.at) + "px"; tip.style.top = "6px"; tip.style.display = "block";
+  };
+  svg.onmouseleave = () => { tip.style.display = "none"; };
 }
 
 function backendUIURL(p) {
@@ -386,7 +453,13 @@ function switchTo(name) {
 
 function render(d) {
   const p = d.proxy, b = d.backend || {}, sys = d.system;
+  if (last && (last.proxy.current !== p.current || last.proxy.pid !== p.pid)) hist.gen.length = 0;
+  if (!last || last.now !== d.now) {
+    gapAt = gapBeforeNext || (last && d.now - last.now > 15000) ? d.now : null;
+    gapBeforeNext = false;
+  }
   last = d;
+  $("sample-time").textContent = "Снимок " + clockTime.format(d.now) + " · графики за 5 мин";
   $("host").textContent = (sys.hostname || "") + (sys.uptime ? " · up " + dur(sys.uptime) : "") + " · прокси " + dur(p.up_seconds);
 
   // статус
@@ -394,6 +467,7 @@ function render(d) {
   if (p.phase === "loading") { st = "warning"; stText = "загрузка " + p.phase_target; }
   else if (p.phase === "draining") { st = "warning"; stText = "ждём запросы → " + p.phase_target; }
   else if (p.phase === "unloading") { st = "warning"; stText = "выгрузка"; }
+  else if (p.current && (b.error || !(b.metrics || b.slots_api))) { st = "warning"; stText = p.current + " · неполные данные"; }
   else if (p.current) { st = "good"; stText = p.current + (b.processing > 0 ? " · работает" : " · готова"); }
   else { st = "idle"; stText = "модель не загружена"; }
   put("state", el("span", { class: "dot " + st }), el("span", {}, stText));
@@ -468,8 +542,9 @@ function renderModel(d) {
 function renderSpeed(d) {
   const b = d.backend || {}, p = d.proxy;
   const live = b.gen_live_tps;
-  if (p.current && live !== undefined && live !== null) push(hist.gen, live);
+  addSample(hist.gen, d.now, p.current ? live : null);
   put("gen-live", live === undefined || live === null ? "—" : nf(live, live < 100 ? 1 : 0), el("span", { class: "unit" }, "ток/с"));
+  $("live-label").textContent = p.current && live == null ? "Скорость пока неизвестна" : "Общая скорость генерации";
   spark($("spark-gen"), hist.gen, 0, v => nf(v, 1) + " ток/с");
 
   const kv = [];
@@ -487,29 +562,64 @@ function renderSpeed(d) {
     kv.push("Токенов всего", `${nf(b.prompt_tokens_total)} промпт · ${nf(b.gen_tokens_total)} ген.`);
   }
   put("speed-kv", kv.map(t => el("div", {}, t)));
-  $("speed-note").textContent = p.current && d.backend && !b.metrics ? "нет --metrics: средние недоступны" : "";
+  $("speed-note").textContent = p.current && d.backend && !b.metrics ? "средние недоступны" : "";
   if (!kv.length) put("speed-kv", el("div", { class: "muted" }, "ещё не было запросов"), el("div"));
 }
 
 function renderTasks(d) {
   const b = d.backend, p = d.proxy;
-  $("t-prompt").textContent = b && b.slots_api ? b.prompting : "—";
-  $("t-gen").textContent = b && b.slots_api ? b.generating : (b && b.metrics ? b.processing : "—");
-  $("t-deferred").textContent = b && b.metrics ? b.deferred : "—";
-  $("t-queued").textContent = p.queued || 0;
-  let note = "";
-  if (b && b.error) note = b.error;
-  else if (b && !b.slots_api && p.current) note = "/slots недоступен";
-  $("slots-note").textContent = note;
-  if (!b || !b.slots || !b.slots.length) { put("slots", el("div", { class: "empty" }, p.current ? "нет данных о слотах" : "модель не загружена")); return; }
-  const stateName = { idle: "свободен", prompt: "промпт", gen: "генерация", busy: "занят" };
-  const stateDot = { idle: "idle", prompt: "warning", gen: "good", busy: "good" };
+  const slots = b?.slots || [];
+  const stateName = { idle: "свободен", prompt: "чтение промпта", gen: "генерация", busy: "фаза неизвестна", unknown: "фаза неизвестна" };
+  const partial = b?.engine === "strata" && !b.metrics;
+  const hasActivity = b && (b.metrics || b.slots_api) && !partial;
+  const summary = [];
+  if (!p.current) summary.push("Модель не загружена");
+  else if (!hasActivity) summary.push("Нет данных об активности");
+  else if (!b.processing) summary.push("Нет активных запросов");
+  else if (b.processing === 1 && b.generating === 1) summary.push("1 запрос генерирует ответ");
+  else if (b.processing === 1 && b.prompting === 1) summary.push("1 запрос читает промпт");
+  else {
+    summary.push("Активных запросов: " + nf(b.processing));
+    if (b.prompting) summary.push("чтение промпта: " + nf(b.prompting));
+    if (b.generating) summary.push("генерация: " + nf(b.generating));
+    if (b.processing > b.generating + b.prompting) summary.push("фаза неизвестна");
+  }
+  if (hasActivity && b.generating && b.gen_live_tps != null) summary.push(nf(b.gen_live_tps, 1) + " ток/с");
+  $("task-summary").textContent = summary.join(" · ");
+  const activeRequests = d.requests?.active || [];
+  const clients = [...new Set(activeRequests.map(r => r.client || "не указан"))];
+  $("active-clients").textContent = clients.length ? "Клиенты в прокси · " + clients.slice(0, 3).join(", ") + (clients.length > 3 ? " · ещё " + (clients.length - 3) : "") : "";
+  $("queues").textContent = b?.metrics && !b.deferred && !p.queued
+    ? "Очередь пуста"
+    : "В очереди бэкенда: " + (b?.metrics ? nf(b.deferred) : "—") + " · В очереди прокси: " + nf(p.queued);
+  $("slots-note").textContent = b?.error || (b?.metrics && !b.slots_api ? "Нет данных о слотах" : "");
+  const progress = s => {
+    if (s.state !== "prompt" || !s.prompt_total) return "";
+    return s.prompt_read != null
+      ? nf(s.prompt_read) + " из " + nf(s.prompt_total) + " ток."
+      : nf(s.prompt_total) + " ток.";
+  };
+  const solo = slots.find(s => s.solo);
+  const details = [];
+  if (solo) {
+    details.push(stateName[solo.state] || "фаза неизвестна", progress(solo));
+    if (solo.state === "gen") details.push(nf(solo.n_decoded) + " ток.");
+    if (solo.tps != null && b.processing > 1) details.push(nf(solo.tps, 1) + " ток/с");
+    if (solo.elapsed > 0) details.push(dur(solo.elapsed));
+  }
+  put("solo", solo ? [el("strong", {}, "Одиночный запрос Strata"), el("div", { class: "small sec" }, details.filter(Boolean).join(" · "))] : []);
+  const batch = slots.filter(s => !s.solo);
+  const active = batch.filter(s => s.state !== "idle");
+  $("batch").textContent = b?.engine === "strata" && batch.length ? `Слоты пакетной обработки · занято ${active.length} из ${batch.length}` : "";
+  const rows = b?.engine === "strata" ? active : [...active, ...batch.filter(s => s.state === "idle")];
+  if (!rows.length) { put("slots"); return; }
+  const stateDot = { idle: "idle", prompt: "warning", gen: "good", busy: "warning", unknown: "warning" };
   put("slots", el("table", {},
     el("thead", {}, el("tr", {}, el("th", {}, "слот"), el("th", {}, "состояние"), el("th", { class: "num" }, "сгенерировано"), el("th", { class: "num" }, "ток/с"), el("th", { class: "num" }, "идёт"), el("th", { class: "num" }, "ctx"))),
-    el("tbody", {}, b.slots.map(s => el("tr", {},
-      el("td", {}, s.solo ? el("span", { class: "sec", title: "одиночный запрос Strata выполняет вне батч-слотов" }, "вне слотов") : "#" + s.id),
-      el("td", {}, el("span", { class: "state" }, el("span", { class: "dot " + stateDot[s.state] }), stateName[s.state] || s.state,
-        s.state === "prompt" && s.prompt_total ? el("span", { class: "small sec" }, s.prompt_read ? ` ${nf(s.prompt_read / s.prompt_total * 100)} % из ${nf(s.prompt_total)}` : ` ${nf(s.prompt_total)} ток`) : null)),
+    el("tbody", {}, rows.map(s => el("tr", {},
+      el("td", {}, "#" + s.id),
+      el("td", {}, el("span", { class: "state" }, el("span", { class: "dot " + stateDot[s.state] }), stateName[s.state] || "фаза неизвестна"),
+        el("span", { class: "small sec" }, " " + progress(s))),
       el("td", { class: "num" }, s.state === "idle" ? el("span", { class: "muted" }, nf(s.n_decoded)) : nf(s.n_decoded)),
       el("td", { class: "num" }, s.tps === null || s.tps === undefined ? "—" : nf(s.tps, 1)),
       el("td", { class: "num" }, s.state === "idle" ? "—" : dur(s.elapsed)),
@@ -518,13 +628,24 @@ function renderTasks(d) {
 
 function renderGPUs(d) {
   const gpus = d.gpus || [];
+  const expected = d.known_gpus || gpus.length;
+  const free = gpus.map(g => g.mem_total != null && g.mem_used != null ? g.mem_total - g.mem_used : null);
+  const temp = gpus.map(g => g.temp).filter(v => v != null);
+  const summary = [];
+  if (free.length && free.length === expected && free.every(v => v != null)) summary.push("Свободно VRAM суммарно: " + nf(free.reduce((a,b) => a+b, 0) / 1024, 1) + " ГиБ");
+  if (gpus.length < expected) summary.push(`Доступно карт: ${gpus.length} из ${expected}`);
+  if (temp.length) summary.push("макс. " + nf(Math.max(...temp)) + " °C");
+  $("gpu-summary").textContent = summary.join(" · ");
+  for (const index of Object.keys(hist.gpu)) {
+    if (!gpus.some(g => String(g.index) === index)) delete hist.gpu[index];
+  }
   if (!gpus.length) {
     put("gpus", el("section", { class: "card" }, el("h2", {}, "GPU"), el("div", { class: "empty" }, d.gpu_note || "нет данных (nvidia-smi запускается…)")));
     return;
   }
   const box = $("gpus");
   // карточки переиспользуем, чтобы не терять hover на спарклайнах
-  if (box.children.length !== gpus.length || !box.querySelector(".spark")) {
+  if (box.children.length !== gpus.length || gpus.some(g => !box.querySelector(`[data-gpu="${g.index}"]`))) {
     box.replaceChildren(...gpus.map(g => el("section", { class: "card", "data-gpu": g.index },
       el("h2", {}, "GPU " + g.index, el("span", { class: "right g-name" })),
       el("div", { class: "gpu-head" }, el("div", { class: "hero g-util" }), el("div", { class: "sec small g-state", style: "margin-left:auto" })),
@@ -535,16 +656,16 @@ function renderGPUs(d) {
   for (const g of gpus) {
     const c = box.querySelector(`[data-gpu="${g.index}"]`);
     const h = hist.gpu[g.index] || (hist.gpu[g.index] = []);
-    push(h, g.util);
+    addSample(h, d.now, g.util);
     c.querySelector(".g-name").textContent = g.name;
     c.querySelector(".g-util").replaceChildren(nf(g.util), el("span", { class: "unit" }, "% загрузка"));
     c.querySelector(".g-state").replaceChildren(tempNode(g.temp));
     spark(c.querySelector(".spark"), h, 100, v => nf(v) + " %");
-    const memPct = g.mem_total ? g.mem_used / g.mem_total * 100 : 0;
-    const pwrPct = g.power_limit ? g.power / g.power_limit * 100 : 0;
+    const memPct = g.mem_total && g.mem_used != null ? g.mem_used / g.mem_total * 100 : null;
+    const pwrPct = g.power_limit && g.power != null ? g.power / g.power_limit * 100 : null;
     c.querySelector(".g-meters").replaceChildren(
-      meter("VRAM", `${nf(g.mem_used / 1024, 1)} / ${nf(g.mem_total / 1024, 1)} ГиБ · ${nf(memPct)} %`, memPct),
-      meter("Питание", g.power !== null ? `${nf(g.power)} / ${nf(g.power_limit)} Вт` : "—", pwrPct));
+      meter("VRAM", memPct == null ? "нет данных" : `${nf(g.mem_used / 1024, 1)} / ${nf(g.mem_total / 1024, 1)} ГиБ · ${nf(memPct)} %`, memPct),
+      meter("Питание", g.power == null ? "нет данных" : (pwrPct == null ? nf(g.power) + " Вт" : `${nf(g.power)} / ${nf(g.power_limit)} Вт`), pwrPct));
     c.querySelector(".g-kv").replaceChildren(
       el("div", {}, el("span", { class: "sec" }, "Шина памяти: "), g.mem_util !== null ? nf(g.mem_util) + " %" : "—"),
       el("div", {}, el("span", { class: "sec" }, "Вентилятор: "), g.fan !== null ? nf(g.fan) + " %" : "—"),
@@ -555,19 +676,26 @@ function renderGPUs(d) {
 
 function renderPower(d) {
   const p = d.power;
+  const cards = d.gpus || [];
+  const reported = cards.filter(g => g.power != null).length;
+  const expected = d.known_gpus || cards.length;
+  const complete = expected > 0 && reported === expected && !d.gpu_note && p?.cpu_w != null;
+  addSample(hist.pwr, d.now, complete ? p.total_w : null);
+  spark($("spark-pwr"), hist.pwr, 0, v => "≈ " + nf(v) + " Вт");
   if (!p) {
+    $("pwr-sub").textContent = "от розетки";
     put("pwr-total", "—", el("span", { class: "unit" }, "Вт"));
     put("pwr-stack"); put("pwr-legend");
     $("pwr-note").textContent = "нет данных о мощности GPU/CPU";
+    $("pwr-stack").removeAttribute("aria-label");
     return;
   }
-  push(hist.pwr, p.total_w);
   put("pwr-total", "≈ " + nf(p.total_w), el("span", { class: "unit" }, "Вт"));
-  $("pwr-sub").textContent = `от розетки · ≈ ${nf(p.total_w * 24 / 1000, 1)} кВт·ч в сутки при такой нагрузке`;
-  spark($("spark-pwr"), hist.pwr, 0, v => "≈ " + nf(v) + " Вт");
-  const nGPU = (d.gpus || []).length;
+  $("pwr-sub").textContent = complete
+    ? `от розетки · ≈ ${nf(p.total_w * 24 / 1000, 1)} кВт·ч в сутки при такой нагрузке`
+    : "Частичная оценка · " + (expected ? `мощность GPU: данные ${reported} из ${expected}` : "нет данных GPU") + (p.cpu_w == null ? " · нет данных CPU" : "");
   const parts = [
-    { name: nGPU > 1 ? `GPU ×${nGPU}` : "GPU", w: p.gpu_w, how: "nvidia-smi", c: "var(--series-1)" },
+    { name: reported > 1 ? `GPU ×${reported}` : "GPU", w: p.gpu_w, how: "nvidia-smi", c: "var(--series-1)" },
     { name: "CPU", w: p.cpu_w, how: p.cpu_source === "rapl" ? "RAPL" : "по загрузке", c: "var(--series-2)" },
     { name: "Остальное", w: p.base_w + (p.dram_w || 0), how: p.dram_w ? `константа + DRAM ${nf(p.dram_w)} Вт` : "константа", c: "var(--series-3)" },
     { name: "Потери БП", w: p.loss_w, how: `КПД ${nf(p.psu_eff * 100)} %`, c: "var(--series-4)" },
@@ -586,9 +714,9 @@ function renderPower(d) {
 function renderCPU(d) {
   const s = d.system;
   $("cpu-model").textContent = (s.cpu_model || "") + (s.cores ? " · " + s.cores + " потоков" : "");
-  if (s.cpu_pct !== null && s.cpu_pct !== undefined) push(hist.cpu, s.cpu_pct);
+  addSample(hist.cpu, d.now, s.cpu_pct);
   put("cpu-pct", nf(s.cpu_pct), el("span", { class: "unit" }, "%"));
-  $("cpu-load").textContent = s.load ? "load " + s.load.map(v => nf(v, 2)).join(" · ") : "";
+  $("cpu-load").textContent = s.load ? "Нагрузка (1 / 5 / 15 мин): " + s.load.map(v => nf(v, 2)).join(" / ") : "";
   const cpuChip = (s.temps || []).find(c => c.kind === "cpu");
   if (cpuChip) {
     const main = cpuChip.sensors.find(x => /^(Tctl|Tdie|Package)/i.test(x.label)) || cpuChip.sensors.reduce((a, b) => a.c > b.c ? a : b);
@@ -604,14 +732,14 @@ function renderMem(d) {
   const s = d.system, b = d.backend || {};
   const used = s.mem_total - s.mem_avail;
   const m = [];
-  if (s.mem_total) m.push(meter("ОЗУ", `${gib(used)} / ${gib(s.mem_total)}`, used / s.mem_total * 100));
+  if (s.mem_total) m.push(meter("ОЗУ", `${gib(used)} / ${gib(s.mem_total)} · доступно ${gib(s.mem_avail)}`, used / s.mem_total * 100));
   if (s.swap_total) m.push(meter("Swap", `${gib(s.swap_total - s.swap_free)} / ${gib(s.swap_total)}`, (s.swap_total - s.swap_free) / s.swap_total * 100));
   if (!m.length) m.push(el("div", { class: "empty" }, "нет /proc/meminfo"));
   put("mem", m);
   const kv = [];
   if (d.proxy.pid) {
-    kv.push("llama-server CPU", b.cpu_pct !== null && b.cpu_pct !== undefined ? nf(b.cpu_pct) + " % ядра" : "—");
-    kv.push("llama-server RSS", b.rss ? bytes(b.rss) : "—");
+    kv.push("Бэкенд · CPU", b.cpu_pct !== null && b.cpu_pct !== undefined ? nf(b.cpu_pct) + " % ядра" : "—");
+    kv.push("Бэкенд · RSS", b.rss ? bytes(b.rss) : "—");
   }
   kv.push("llama-proxy RSS", s.proxy_rss ? bytes(s.proxy_rss) : "—");
   kv.push("Сеть ↓ / ↑", `${rate(s.net_rx)} / ${rate(s.net_tx)}`);
@@ -620,6 +748,7 @@ function renderMem(d) {
 
 function renderTemps(d) {
   const chips = d.system.temps || [];
+  $("temps-time").textContent = d.system.temps_at ? "Датчики системы · " + clockTime.format(d.system.temps_at) : "";
   const out = [];
   for (const g of d.gpus || []) if (g.temp !== null) out.push(el("div", {}, el("div", { class: "chip-name" }, "GPU " + g.index), el("div", { class: "sensors" }, el("span", {}, tempNode(g.temp)))));
   const kindName = { cpu: "CPU", nvme: "NVMe", gpu: "GPU" };
@@ -643,40 +772,48 @@ function renderTemps(d) {
 
 function renderRequests(d) {
   const r = d.requests || {};
-  $("req-note").textContent = `всего ${nf(r.total || 0)} · ошибок 5xx ${nf(r.errors || 0)}`;
-  const rows = [...(r.active || []).map(x => ({ ...x, active: true })), ...(r.recent || [])].slice(0, 25);
-  if (!rows.length) { put("requests", el("div", { class: "empty" }, "запросов пока не было")); return; }
+  const active = r.active || [], recent = r.recent || [];
+  $("req-note").textContent = `Сейчас ${nf(active.length)} · завершено с запуска ${nf(r.total || 0)} · ошибок 5xx ${nf(r.errors || 0)}`;
+  const rows = [...active.map(x => ({ ...x, active: true })), ...recent];
+  if (!rows.length) { put("requests", el("div", { class: "empty" }, "Запросов пока не было")); return; }
+  const phases = { receiving: "Приём запроса", waiting: "Ждёт модель", routing: "Подготовка", forwarded: "Передан модели", responding: "Передача ответа" };
   const status = x => {
-    if (x.active) return el("span", { class: "state" }, el("span", { class: "dot good" }), "идёт");
-    if (x.status === 499) return el("span", { class: "muted" }, "клиент ушёл");
-    if (x.status >= 500) return el("span", { class: "state" }, el("span", { class: "dot critical" }), x.status);
-    if (x.status >= 400) return el("span", { class: "state" }, el("span", { class: "dot serious" }), x.status);
+    if (x.active) return el("span", { class: "state" }, el("span", { class: "dot " + (x.phase === "waiting" ? "warning" : "good") }), phases[x.phase] || "В работе");
+    if (x.status === 499) return el("span", { class: "muted" }, "499 · клиент ушёл");
+    if (x.status >= 400) return el("span", { class: "state" }, el("span", { class: "dot " + (x.status >= 500 ? "critical" : "serious") }), x.status);
     return x.status || "—";
   };
+  const headings = ["Начало", "Клиент", "Запрос", "Модель", "Статус", "Ожидание модели", "До первых данных", "Всего", "Ответ"];
   put("requests", el("table", {},
-    el("thead", {}, el("tr", {}, el("th", {}, "время"), el("th", {}, "запрос"), el("th", {}, "модель"), el("th", {}, "статус"), el("th", { class: "num" }, "ожидание"), el("th", { class: "num" }, "длительность"), el("th", { class: "num" }, "ответ"))),
-    el("tbody", {}, rows.map(x => el("tr", {},
-      el("td", { class: "sec" }, new Date(x.start).toLocaleTimeString("ru-RU")),
-      el("td", {}, x.method + " " + x.path),
-      el("td", {}, x.model || "—"),
-      el("td", {}, status(x)),
-      el("td", { class: "num" }, x.wait_ms > 50 ? ms(x.wait_ms) : "—"),
-      el("td", { class: "num" }, ms(x.dur_ms)),
-      el("td", { class: "num" }, x.active ? "—" : bytes(x.bytes)))))));
+    el("thead", {}, el("tr", {}, headings.map((name, i) => el("th", { scope: "col", class: i >= 5 ? "num" : "" }, name)))),
+    el("tbody", {}, rows.map(x => {
+      const cells = [
+        clockTime.format(x.start),
+        el("span", { class: "client-label", title: x.client || "" }, x.client || "не указан"),
+        x.method + " " + x.path, x.model || "—", status(x),
+        x.wait_ms > 0 || x.phase === "waiting" ? ms(x.wait_ms) : "—",
+        x.first_data_ms == null ? "—" : ms(x.first_data_ms),
+        ms(x.dur_ms), x.active ? "—" : bytes(x.bytes)
+      ];
+      return el("tr", {}, cells.map((value, i) => el("td", { class: i >= 5 ? "num" : "", "data-label": headings[i] }, value)));
+    }))));
 }
 
 // --- лог (опрашивается только когда раскрыт) ------------------------------------
 
-let logSeq = 0, logTimer = null;
+let logSeq = 0, logTimer = null, logGeneration = 0;
 async function pollLog() {
   clearTimeout(logTimer);
-  if (!$("log-details").open || document.hidden) return;
+  const generation = ++logGeneration;
+  if (!$("log-details").open || document.hidden || !curInterval()) return;
   try {
     const r = await fetch("/_admin/api/logs?after=" + logSeq);
+    if (!r.ok) throw new Error(r.status);
     const j = await r.json();
+    if (generation !== logGeneration) return;
     const pre = $("log");
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-    if (j.seq < logSeq) pre.textContent = "";
+    if (j.seq < logSeq || !logSeq) pre.textContent = "";
     if (j.lines && j.lines.length) {
       pre.textContent += j.lines.join("\n") + "\n";
       const lines = pre.textContent.split("\n");
@@ -686,9 +823,9 @@ async function pollLog() {
     if (!pre.textContent) pre.textContent = "(пусто — лог появится после запуска модели прокси)";
     logSeq = j.seq;
   } catch (e) {}
-  logTimer = setTimeout(pollLog, 2000);
+  if (generation === logGeneration) logTimer = setTimeout(pollLog, Math.max(2000, curInterval()));
 }
-$("log-details").addEventListener("toggle", () => { if ($("log-details").open) { logSeq = 0; $("log").textContent = ""; pollLog(); } });
+$("log-details").addEventListener("toggle", () => { if ($("log-details").open) { logSeq = 0; $("log").textContent = curInterval() ? "" : "Обновление приостановлено"; } pollLog(); });
 
 // --- цикл опроса ------------------------------------------------------------------
 
@@ -702,9 +839,12 @@ async function tick(once) {
     const r = await fetch("/_admin/api/stats", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     const doc = await r.json();
+    if (my !== tickGen) return;
     failCount = 0;
     render(doc);
   } catch (e) {
+    if (my !== tickGen) return;
+    gapBeforeNext = true;
     console.error(e);
     failCount++;
     put("state", el("span", { class: "dot critical" }), el("span", {}, "нет связи с прокси"));
@@ -713,8 +853,28 @@ async function tick(once) {
   const iv = curInterval();
   if (iv > 0) timer = setTimeout(tick, failCount ? Math.min(iv * 2 ** failCount, 30000) : iv);
 }
-$("interval").addEventListener("change", () => { localStorage.setItem("lp-interval", $("interval").value); tick(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { tick(); pollLog(); } });
+$("interval").addEventListener("change", () => {
+  localStorage.setItem("lp-interval", $("interval").value);
+  pollLog();
+  if (curInterval()) tick();
+  else {
+    gapBeforeNext = true;
+    clearTimeout(timer);
+    tickGen++;
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    pollLog();
+    gapBeforeNext = true;
+    clearTimeout(timer);
+    tickGen++;
+  }
+  else {
+    if (curInterval()) tick();
+    pollLog();
+  }
+});
 const saved = localStorage.getItem("lp-interval");
 if (saved !== null && [...$("interval").options].some(o => o.value === saved)) $("interval").value = saved;
 tick(true);

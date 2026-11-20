@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // ---------------------------------------------------------------------------
@@ -230,16 +231,34 @@ func (t *logTail) lastTimings() *reqTimings {
 
 const reqLogSize = 40
 
+// Ограничивает размер и убирает управляющие символы из клиентских подписей.
+func logLabel(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > 160 {
+		value = value[:160]
+	}
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, strings.Clone(strings.ToValidUTF8(value, "")))
+}
+
 type reqEntry struct {
-	ID     uint64 `json:"id"`
-	Start  int64  `json:"start"` // unix ms
-	Method string `json:"method"`
-	Path   string `json:"path"`
-	Model  string `json:"model"`
-	Status int    `json:"status"`
-	WaitMs int64  `json:"wait_ms"` // ожидание в очереди прокси (свитч модели)
-	DurMs  int64  `json:"dur_ms"`
-	Bytes  int64  `json:"bytes"`
+	Client      string `json:"client,omitempty"`
+	Phase       string `json:"phase,omitempty"`
+	waitStart   time.Time
+	FirstDataMs *int64 `json:"first_data_ms,omitempty"`
+	ID          uint64 `json:"id"`
+	Start       int64  `json:"start"` // unix ms
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Model       string `json:"model"`
+	Status      int    `json:"status"`
+	WaitMs      int64  `json:"wait_ms"` // ожидание в очереди прокси (свитч модели)
+	DurMs       int64  `json:"dur_ms"`
+	Bytes       int64  `json:"bytes"`
 }
 
 type reqLog struct {
@@ -258,14 +277,14 @@ func newReqLog() *reqLog {
 
 // Методы reqLog/logTail допускают nil (сервер без дашборда — в тестах).
 
-func (l *reqLog) begin(method, path string) *reqEntry {
+func (l *reqLog) begin(method, path, client string) *reqEntry {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.nextID++
-	e := &reqEntry{ID: l.nextID, Start: time.Now().UnixMilli(), Method: method, Path: path}
+	e := &reqEntry{ID: l.nextID, Start: time.Now().UnixMilli(), Method: method, Path: path, Client: client, Phase: "receiving"}
 	l.active[e.ID] = e
 	return e
 }
@@ -287,6 +306,7 @@ func (l *reqLog) end(e *reqEntry, status int, bytes int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.active, e.ID)
+	e.Phase = ""
 	e.Status = status
 	e.Bytes = bytes
 	e.DurMs = time.Now().UnixMilli() - e.Start
@@ -319,6 +339,9 @@ func (l *reqLog) snapshot() reqStats {
 	st := reqStats{Total: l.total, Errors: l.errors, Active: make([]reqEntry, 0, len(l.active))}
 	for _, e := range l.active {
 		c := *e
+		if c.Phase == "waiting" {
+			c.WaitMs = time.Since(c.waitStart).Milliseconds()
+		}
 		c.DurMs = now - c.Start
 		st.Active = append(st.Active, c)
 	}

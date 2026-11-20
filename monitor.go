@@ -63,9 +63,11 @@ type monitor struct {
 		pid   int
 		ticks uint64
 	}
-	slots    map[int]slotPrev
-	propsPID int
-	props    *backendProps
+	slots       map[int]slotPrev
+	backendPID  int
+	backendAddr string
+	strata      bool
+	props       *backendProps
 
 	cpuModel string
 	hw       hwmonCache
@@ -94,15 +96,16 @@ func newMonitor(s *server) *monitor {
 // --- JSON-документ дашборда ------------------------------------------------
 
 type statsDoc struct {
-	Now      int64         `json:"now"`
-	Proxy    proxyStats    `json:"proxy"`
-	Models   []modelInfo   `json:"models"`
-	Backend  *backendStats `json:"backend,omitempty"`
-	System   sysStats      `json:"system"`
-	GPUs     []gpuStats    `json:"gpus"`
-	GPUNote  string        `json:"gpu_note,omitempty"`
-	Power    *powerStats   `json:"power,omitempty"`
-	Requests reqStats      `json:"requests"`
+	Now       int64         `json:"now"`
+	Proxy     proxyStats    `json:"proxy"`
+	Models    []modelInfo   `json:"models"`
+	Backend   *backendStats `json:"backend,omitempty"`
+	System    sysStats      `json:"system"`
+	GPUs      []gpuStats    `json:"gpus"`
+	KnownGPUs int           `json:"known_gpus"`
+	GPUNote   string        `json:"gpu_note,omitempty"`
+	Power     *powerStats   `json:"power,omitempty"`
+	Requests  reqStats      `json:"requests"`
 }
 
 type modelInfo struct {
@@ -163,7 +166,7 @@ type slotStats struct {
 	TPS      *float64 `json:"tps"`
 	Elapsed  float64  `json:"elapsed"`
 	// Strata: прогресс чтения промпта; Solo — запрос вне батч-слотов.
-	PromptRead  int  `json:"prompt_read,omitempty"`
+	PromptRead  *int `json:"prompt_read,omitempty"`
 	PromptTotal int  `json:"prompt_total,omitempty"`
 	Solo        bool `json:"solo,omitempty"`
 }
@@ -190,6 +193,7 @@ type sysStats struct {
 	NetRx     *float64   `json:"net_rx"` // байт/с
 	NetTx     *float64   `json:"net_tx"`
 	Temps     []tempChip `json:"temps"`
+	TempsAt   int64      `json:"temps_at"`
 	ProxyRSS  uint64     `json:"proxy_rss"`
 }
 
@@ -278,6 +282,7 @@ func (m *monitor) sample() *statsDoc {
 		m.prevNet = net
 	}
 	sys.Temps = m.hw.read()
+	sys.TempsAt = m.hw.readAt.UnixMilli()
 	sys.ProxyRSS = readProcRSS("self")
 
 	// --- llama-server
@@ -285,7 +290,7 @@ func (m *monitor) sample() *statsDoc {
 	if doc.Proxy.Current != "" && doc.Proxy.Phase != "loading" {
 		doc.Backend = m.sampleBackend(c, pid, now)
 	} else {
-		m.slots = map[int]slotPrev{}
+		m.backendAddr = ""
 	}
 	if pid > 0 {
 		if doc.Backend == nil {
@@ -301,7 +306,7 @@ func (m *monitor) sample() *statsDoc {
 	}
 
 	// --- GPU
-	doc.GPUs, doc.GPUNote = m.gpu.get()
+	doc.GPUs, doc.KnownGPUs, doc.GPUNote = m.gpu.get()
 	cpuW, dramW, tdp, readable := m.rapl.read()
 	doc.Power = estimatePower(c, doc.GPUs, cpuW, dramW, tdp, readable, sys.CPUPct)
 	doc.Requests = s.reqs.snapshot()
@@ -325,6 +330,11 @@ func describeModel(md *ModelDef) modelInfo {
 }
 
 func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats {
+	if m.backendPID != pid || m.backendAddr != c.BackendAddr {
+		m.backendPID, m.backendAddr = pid, c.BackendAddr
+		m.props, m.strata = nil, false
+		m.slots = make(map[int]slotPrev)
+	}
 	base := "http://" + c.BackendAddr
 	b := &backendStats{}
 
@@ -332,12 +342,16 @@ func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats
 	var slotsBody, metricsBody []byte
 	var slotsCode, metricsCode int
 	var slotsErr error
-	wg.Add(2)
-	go func() { defer wg.Done(); slotsBody, slotsCode, slotsErr = m.get(base + "/slots") }()
+	fetchSlots := func() { slotsBody, slotsCode, slotsErr = m.get(base + "/slots") }
+	if !m.strata {
+		wg.Add(1)
+		go func() { defer wg.Done(); fetchSlots() }()
+	}
+	wg.Add(1)
 	go func() { defer wg.Done(); metricsBody, metricsCode, _ = m.get(base + "/metrics") }()
-	if pid != m.propsPID || m.props == nil {
+	if m.props == nil {
 		if body, code, err := m.get(base + "/props"); err == nil && code == 200 {
-			m.props, m.propsPID = parseProps(body), pid
+			m.props = parseProps(body)
 		}
 	}
 	wg.Wait()
@@ -346,11 +360,19 @@ func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats
 	// Strata отдаёт на /metrics JSON (Prometheus — только по Accept: text/plain),
 	// и в нём больше, чем в /slots: одиночный запрос идёт вне слотов.
 	if metricsCode == 200 && looksLikeJSON(metricsBody) && applyStrata(b, metricsBody) {
+		m.strata = true
+		clear(m.slots)
 		return b
 	}
-	if metricsCode == 200 {
-		b.Metrics = true
+	if m.strata {
+		fetchSlots()
+	}
+	if metricsCode == 200 && !looksLikeJSON(metricsBody) {
 		pm := parseProm(metricsBody)
+		b.Metrics = len(pm) > 0
+		if b.Metrics {
+			m.strata = false
+		}
 		b.Processing = int(pm["llamacpp:requests_processing"])
 		b.Deferred = int(pm["llamacpp:requests_deferred"])
 		b.PromptTotal = pm["llamacpp:prompt_tokens_total"]
@@ -372,12 +394,11 @@ func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats
 	case slotsCode == 503:
 		b.Error = "бэкенд ещё не готов"
 	}
-	if !b.Metrics && b.SlotsAPI {
-		b.Processing = 0
-		for _, sl := range b.Slots {
-			if sl.State != "idle" {
-				b.Processing++
-			}
+	if m.strata {
+		b.Engine = "strata"
+		b.GenLiveTPS = nil // В /slots нет одиночных запросов, общая скорость неизвестна.
+		if b.Error == "" {
+			b.Error = "Метрики Strata недоступны"
 		}
 	}
 	return b
@@ -386,7 +407,17 @@ func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats
 func (m *monitor) applySlots(b *backendStats, raw []rawSlot, now time.Time, hint liveHint) {
 	next := make(map[int]slotPrev, len(raw))
 	var live float64
-	haveLive := false
+	measured := 0
+	active := 0
+	for _, r := range raw {
+		if r.Processing {
+			active++
+		}
+	}
+	if active != 1 {
+		hint = liveHint{} // Одна строка лога не указывает, какому слоту принадлежит.
+	}
+	b.Processing = max(b.Processing, active)
 	for _, r := range raw {
 		st := slotStats{ID: r.ID, Task: r.Task, NCtx: r.NCtx, NDecoded: r.NDecoded, NRemain: r.NRemain, State: "idle"}
 		p, had := m.slots[r.ID]
@@ -408,8 +439,6 @@ func (m *monitor) applySlots(b *backendStats, raw []rawSlot, now time.Time, hint
 			if !r.HasPhase && hint.Phase == "gen" && hint.TPS > 0 {
 				v := hint.TPS
 				st.TPS = &v
-				live += v
-				haveLive = true
 			}
 			if had {
 				st.Elapsed = round1(now.Sub(cur.seen).Seconds())
@@ -418,21 +447,20 @@ func (m *monitor) applySlots(b *backendStats, raw []rawSlot, now time.Time, hint
 				if dt := now.Sub(p.at).Seconds(); dt > 0 {
 					v := round1(float64(r.NDecoded-p.nDecoded) / dt)
 					st.TPS = &v
-					live += v
-					haveLive = true
 				}
+			}
+			if st.State == "gen" && st.TPS != nil {
+				live += *st.TPS
+				measured++
 			}
 		}
 		next[r.ID] = cur
 		b.Slots = append(b.Slots, st)
 	}
 	m.slots = next
-	if haveLive {
+	if b.Processing == b.Generating+b.Prompting && measured == b.Generating {
 		v := round1(live)
 		b.GenLiveTPS = &v
-	} else if b.Generating == 0 {
-		z := 0.0
-		b.GenLiveTPS = &z
 	}
 }
 
@@ -734,6 +762,8 @@ type hwmonFile struct {
 }
 
 type hwmonCache struct {
+	readAt  time.Time
+	values  []tempChip
 	scanned time.Time
 	chips   []tempChip // шаблоны (без значений)
 	files   []hwmonFile
@@ -774,6 +804,9 @@ func (h *hwmonCache) rescan() {
 }
 
 func (h *hwmonCache) read() []tempChip {
+	if time.Since(h.readAt) < 5*time.Second {
+		return h.values
+	}
 	if time.Since(h.scanned) > hwmonRescan {
 		h.rescan()
 	}
@@ -795,6 +828,7 @@ func (h *hwmonCache) read() []tempChip {
 			res = append(res, c)
 		}
 	}
+	h.readAt, h.values = time.Now(), res
 	return res
 }
 
@@ -1000,7 +1034,7 @@ func (p *gpuPoller) reaper(cmd *exec.Cmd) {
 	}
 }
 
-func (p *gpuPoller) get() ([]gpuStats, string) {
+func (p *gpuPoller) get() ([]gpuStats, int, string) {
 	p.mu.Lock()
 	first := p.first
 	p.mu.Unlock()
@@ -1020,7 +1054,7 @@ func (p *gpuPoller) get() ([]gpuStats, string) {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
-	return out, p.note
+	return out, len(p.gpus), p.note
 }
 
 func parseGPULine(line string) (gpuStats, bool) {

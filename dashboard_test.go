@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,10 +93,10 @@ func TestLogTailTimings(t *testing.T) {
 func TestReqLogRing(t *testing.T) {
 	l := newReqLog()
 	for i := 0; i < reqLogSize+5; i++ {
-		e := l.begin("POST", "/x")
+		e := l.begin("POST", "/x", "")
 		l.end(e, 200, 1)
 	}
-	e := l.begin("POST", "/active")
+	e := l.begin("POST", "/active", "")
 	st := l.snapshot()
 	if len(st.Recent) != reqLogSize || st.Recent[0].ID != uint64(reqLogSize+5) || len(st.Active) != 1 || st.Active[0].ID != e.ID {
 		t.Fatalf("recent=%d first=%d active=%v", len(st.Recent), st.Recent[0].ID, st.Active)
@@ -184,7 +186,7 @@ func TestStreamingThroughStatusWriter(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("first SSE chunk was not flushed to the client")
 	}
-	if st := s.reqs.snapshot(); len(st.Active) != 1 || st.Active[0].Model != "a" {
+	if st := s.reqs.snapshot(); len(st.Active) != 1 || st.Active[0].Model != "a" || st.Active[0].Phase != "responding" || st.Active[0].FirstDataMs == nil {
 		t.Fatalf("active requests = %+v", st.Active)
 	}
 }
@@ -291,7 +293,7 @@ func TestApplyStrata(t *testing.T) {
 	if !solo.Solo || solo.State != "gen" || solo.NDecoded != 1200 || solo.TPS == nil || *solo.TPS != 78.4 || solo.NCtx != 262144 {
 		t.Fatalf("solo row: %+v", solo)
 	}
-	if s := b.Slots[1]; s.State != "prompt" || s.PromptRead != 10000 || s.PromptTotal != 40000 {
+	if s := b.Slots[1]; s.State != "prompt" || s.PromptRead == nil || *s.PromptRead != 10000 || s.PromptTotal != 40000 {
 		t.Fatalf("reading slot: %+v", s)
 	}
 	if *b.GenLiveTPS != 78.4 || b.PromptTotal != 2841 || b.GenAvgTPS != 77.4 || b.PromptAvgTPS != 395.9 {
@@ -304,5 +306,148 @@ func TestApplyStrata(t *testing.T) {
 	// llama-server Prometheus — не Strata
 	if applyStrata(&backendStats{}, []byte("llamacpp:requests_processing 1\n")) {
 		t.Fatal("prometheus text detected as strata")
+	}
+}
+
+func TestStrataMissingAndZeroSpeed(t *testing.T) {
+	for _, tc := range []struct {
+		name, live, phase string
+		zero              bool
+	}{
+		{"no measurement", `"state":"generating","outside_slots":1`, "gen", false},
+		{"measured zero", `"state":"generating","outside_slots":1,"tok_s":0`, "gen", true},
+		{"unknown phase", `"state":"warming","outside_slots":1`, "unknown", false},
+		{"idle", `"state":"idle"`, "", true},
+		{"reading", `"state":"reading","prompt_total":120,"prompt_read":0`, "prompt", true},
+		{"unattributed activity", `"state":"idle","running":1`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &backendStats{}
+			if !applyStrata(b, []byte(`{"engine":{},"live":{`+tc.live+`}}`)) {
+				t.Fatal("Strata fixture rejected")
+			}
+			if tc.zero != (b.GenLiveTPS != nil) || b.GenLiveTPS != nil && *b.GenLiveTPS != 0 {
+				t.Fatalf("unexpected speed: %v", b.GenLiveTPS)
+			}
+			if tc.phase == "" {
+				if len(b.Slots) != 0 {
+					t.Fatalf("unexpected slots: %+v", b.Slots)
+				}
+				return
+			}
+			if len(b.Slots) != 1 || !b.Slots[0].Solo || b.Slots[0].State != tc.phase || b.Processing != 1 {
+				t.Fatalf("activity: %+v", b)
+			}
+			if tc.phase == "prompt" && (b.Slots[0].PromptRead == nil || *b.Slots[0].PromptRead != 0) {
+				t.Fatal("lost initial prompt progress")
+			}
+		})
+	}
+}
+
+func TestSharedLogHintWithMultipleSlots(t *testing.T) {
+	m := &monitor{}
+	b := &backendStats{}
+	m.applySlots(b, []rawSlot{{ID: 0, Processing: true}, {ID: 1, Processing: true}}, time.Now(), liveHint{Phase: "gen", TPS: 72})
+	if b.GenLiveTPS != nil || b.Generating != 0 || b.Slots[0].TPS != nil || b.Slots[1].TPS != nil {
+		t.Fatalf("unattributed log speed counted: %+v", b)
+	}
+}
+
+func TestStrataPollingAndFallback(t *testing.T) {
+	var metrics, slots, props atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics":
+			switch metrics.Add(1) {
+			case 3:
+				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+			case 5, 6:
+				_, _ = w.Write([]byte("llamacpp:requests_processing 0\n"))
+			default:
+				_, _ = w.Write([]byte(strataMetricsSample))
+			}
+		case "/slots":
+			slots.Add(1)
+			_, _ = w.Write([]byte(`[{"id":0,"is_processing":false}]`))
+		case "/props":
+			props.Add(1)
+			_, _ = w.Write([]byte(`{"total_slots":1}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer backend.Close()
+	c := &Config{BackendAddr: strings.TrimPrefix(backend.URL, "http://")}
+	m := &monitor{s: &server{logs: newLogTail(nil)}, client: backend.Client()}
+	for i, tc := range []struct {
+		pid             int
+		strata, partial bool
+		slots, props    int32
+	}{
+		{10, true, false, 1, 1},  // initial discovery
+		{10, true, false, 1, 1},  // /metrics only
+		{10, true, true, 2, 1},   // /slots fallback
+		{10, true, false, 2, 1},  // JSON metrics recovered
+		{11, false, false, 3, 2}, // new PID serves Prometheus
+		{11, false, false, 4, 2},
+	} {
+		b := m.sampleBackend(c, tc.pid, time.Now())
+		if (b.Engine == "strata") != tc.strata || (b.Error != "") != tc.partial || !b.SlotsAPI || b.Metrics == tc.partial {
+			t.Fatalf("sample %d: %+v", i, b)
+		}
+		if tc.partial && b.GenLiveTPS != nil {
+			t.Fatal("partial sample claimed known aggregate speed")
+		}
+		if slots.Load() != tc.slots || props.Load() != tc.props || metrics.Load() != int32(i+1) {
+			t.Fatalf("sample %d calls: metrics=%d slots=%d props=%d", i, metrics.Load(), slots.Load(), props.Load())
+		}
+	}
+}
+
+func TestRequestLogMetadata(t *testing.T) {
+	c := &Config{Models: []*ModelDef{{Name: "a"}}}
+	if err := c.buildTable(); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{cfg: c, reqs: newReqLog()}
+	for _, tc := range []struct{ label, agent, want string }{
+		{"code-review", "OpenAI/Python", "code-review"}, {"", "custom-sdk/1", "custom-sdk/1"}, {"", "", ""},
+	} {
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"misspelled"}`))
+		req.Header.Set("X-Client-Name", tc.label)
+		req.Header.Set("User-Agent", tc.agent)
+		req.Header.Set("Authorization", "test-token-must-stay-out")
+		s.ServeHTTP(httptest.NewRecorder(), req)
+		snapshot := s.reqs.snapshot()
+		e := snapshot.Recent[0]
+		if e.Client != tc.want || e.Model != "misspelled" || e.Status != 404 || e.Phase != "" || e.FirstDataMs == nil {
+			t.Fatalf("journal entry: %+v", e)
+		}
+		doc, err := json.Marshal(snapshot)
+		if err != nil || strings.Contains(string(doc), "test-token-must-stay-out") {
+			t.Fatal("unexpected journal metadata")
+		}
+	}
+	if label := logLabel(strings.Repeat("к", 79) + "xyz"); len(label) > 160 {
+		t.Fatalf("label length %d", len(label))
+	}
+}
+
+func TestHWMonCachesValues(t *testing.T) {
+	path := t.TempDir() + "/temp1_input"
+	h := hwmonCache{scanned: time.Now(), chips: []tempChip{{Kind: "cpu"}}, files: []hwmonFile{{input: path}}}
+	for i, want := range []float64{50, 50, 70} {
+		value := []string{"50000", "65000", "70000"}[i]
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			h.readAt = h.readAt.Add(-6 * time.Second)
+		}
+		chips := h.read()
+		if len(chips) != 1 || len(chips[0].Sensors) != 1 || chips[0].Sensors[0].C != want {
+			t.Fatalf("sample %d: %+v", i, chips)
+		}
 	}
 }

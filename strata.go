@@ -72,21 +72,21 @@ func applyStrata(b *backendStats, body []byte) bool {
 	}
 	phase := func(s string) string {
 		switch s {
-		case "idle", "":
+		case "idle", "unloaded":
 			return "idle"
 		case "reading":
 			return "prompt"
+		case "decoding", "generating":
+			return "gen"
 		}
-		return "gen" // decoding / generating
+		return "unknown"
 	}
 	slotGen := false
 	for _, s := range lv.Slots {
 		st := slotStats{ID: s.Slot, NCtx: nctx, State: phase(s.State), NDecoded: s.Generated, TPS: s.TokS, Elapsed: s.ElapsedS}
 		if st.State == "prompt" {
 			st.PromptTotal = s.PromptTokens
-			if s.PromptRead != nil {
-				st.PromptRead = *s.PromptRead
-			}
+			st.PromptRead = s.PromptRead
 		}
 		if st.State == "gen" {
 			slotGen = true
@@ -95,7 +95,8 @@ func applyStrata(b *backendStats, body []byte) bool {
 	}
 	// Запрос вне слотов (одиночный «solo path» или без --batch вообще):
 	// его состояние — это live.* верхнего уровня.
-	if lv.State != "idle" && lv.State != "unloaded" && (lv.Parallel == 0 || lv.OutsideSlots > 0) {
+	livePhase := phase(lv.State)
+	if livePhase != "idle" && (lv.OutsideSlots > 0 || (lv.Parallel == 0 && lv.State != "")) {
 		st := slotStats{ID: -1, Solo: true, NCtx: nctx, State: phase(lv.State)}
 		if lv.Generated != nil {
 			st.NDecoded = *lv.Generated
@@ -106,8 +107,9 @@ func applyStrata(b *backendStats, body []byte) bool {
 		if st.State == "gen" && !slotGen {
 			st.TPS = lv.TokS // tok_s — сумма по всем запросам; делить не на что
 		}
-		if lv.PromptRead != nil && lv.PromptTotal != nil {
-			st.PromptRead, st.PromptTotal = *lv.PromptRead, *lv.PromptTotal
+		st.PromptRead = lv.PromptRead
+		if lv.PromptTotal != nil {
+			st.PromptTotal = *lv.PromptTotal
 		} else if lv.PromptTokens != nil {
 			st.PromptTotal = *lv.PromptTokens
 		}
@@ -120,16 +122,19 @@ func applyStrata(b *backendStats, body []byte) bool {
 		case "gen":
 			b.Generating++
 		}
+		if s.State != "idle" {
+			b.Processing++
+		}
 	}
-	b.Processing = b.Prompting + b.Generating
 	if lv.Running > b.Processing {
 		b.Processing = lv.Running
 	}
 	b.Deferred = max(lv.Queued, lv.Waiting)
-	if lv.TokS != nil && b.Generating > 0 {
+	allPhasesKnown := b.Processing == b.Prompting+b.Generating
+	if lv.TokS != nil && (b.Generating > 0 || !allPhasesKnown) {
 		v := round1(*lv.TokS)
 		b.GenLiveTPS = &v
-	} else {
+	} else if b.Processing == b.Prompting && (livePhase == "idle" || b.Prompting > 0) {
 		z := 0.0
 		b.GenLiveTPS = &z
 	}

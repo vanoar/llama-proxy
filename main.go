@@ -717,7 +717,19 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w = sw
 	var entry *reqEntry
 	if logRequest(r) {
-		entry = s.reqs.begin(r.Method, r.URL.Path)
+		client := logLabel(r.Header.Get("X-Client-Name"))
+		if client == "" {
+			client = logLabel(r.UserAgent())
+		}
+		entry = s.reqs.begin(r.Method, r.URL.Path, client)
+		if entry != nil {
+			sw.firstData = func() {
+				s.reqs.update(entry, func(e *reqEntry) {
+					ms := time.Now().UnixMilli() - e.Start
+					e.FirstDataMs, e.Phase = &ms, "responding"
+				})
+			}
+		}
 		defer func() { s.reqs.end(entry, sw.status, sw.n) }()
 	}
 
@@ -756,10 +768,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// ensureModel учёл запрос в in-flight ещё до освобождения
 		// lock на свитч — следующий свитч не порежет модель у него
 		// из-под носа.
-		s.reqs.update(entry, func(e *reqEntry) { e.Model = m.Name })
 		t0 := time.Now()
+		s.reqs.update(entry, func(e *reqEntry) { e.Model, e.Phase, e.waitStart = m.Name, "waiting", t0 })
 		id, err := s.ensureModel(m, r.Context())
-		s.reqs.update(entry, func(e *reqEntry) { e.WaitMs = time.Since(t0).Milliseconds() })
+		s.reqs.update(entry, func(e *reqEntry) { e.WaitMs, e.Phase = time.Since(t0).Milliseconds(), "routing" })
 		if err != nil {
 			// Клиент отвалился, пока запрос стоял в очереди:
 			// отвечать неоткуда и некому.
@@ -775,6 +787,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			body = rewriteModelField(body, id)
 		}
 	case unknownModel != "":
+		s.reqs.update(entry, func(e *reqEntry) { e.Model = logLabel(unknownModel) })
 		aiError(w, http.StatusNotFound, "unknown model "+strconv.Quote(unknownModel)+", available: "+c.knownNames())
 		return
 	default:
@@ -797,7 +810,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	fwdModel := s.current
 	s.mu.Unlock()
-	s.reqs.update(entry, func(e *reqEntry) { e.Model = fwdModel })
+	s.reqs.update(entry, func(e *reqEntry) { e.Model, e.Phase = fwdModel, "forwarded" })
 	log.Printf("%s %s -> backend (model=%s)", r.Method, r.URL.RequestURI(), fwdModel)
 	if counted {
 		defer s.uncountInflight()

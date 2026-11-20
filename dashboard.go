@@ -244,8 +244,9 @@ func logRequest(r *http.Request) bool {
 // ReverseProxy (через http.ResponseController) мог делать Flush для SSE.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
-	n      int64
+	status    int
+	n         int64
+	firstData func()
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -260,6 +261,10 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 		w.status = http.StatusOK
 	}
 	n, err := w.ResponseWriter.Write(b)
+	if n > 0 && w.firstData != nil {
+		w.firstData()
+		w.firstData = nil
+	}
 	w.n += int64(n)
 	return n, err
 }

@@ -264,7 +264,7 @@ func TestSwitchWaitsForInflightGeneration(t *testing.T) {
 		t.Fatalf("loadConfig: %v", err)
 	}
 
-	s := &server{cfg: c, startTime: time.Now(), idle: newClosedChan()}
+	s := &server{cfg: c, startTime: time.Now(), idle: newClosedChan(), reqs: newReqLog()}
 	s.proxy = newProxy(s)
 	s.mu.Lock()
 	s.current = "a"
@@ -326,7 +326,11 @@ func TestSwitchWaitsForInflightGeneration(t *testing.T) {
 	}
 
 	// 3. Генерация "a" закончилась — свитч на "b" может идти.
+	snapshot := s.reqs.snapshot()
 	close(genDone)
+	if len(snapshot.Active) != 2 || snapshot.Active[0].Phase != "forwarded" || snapshot.Active[1].Phase != "waiting" || snapshot.Active[1].WaitMs <= 0 {
+		t.Fatalf("active requests: %+v", snapshot.Active)
+	}
 
 	respA := <-respACh
 	if respA == nil {
@@ -441,7 +445,7 @@ func TestCanceledQueuedRequestSkipsSwitch(t *testing.T) {
 		}
 	}()
 	time.Sleep(300 * time.Millisecond)
-	cancel() // клиент "b" отвалился
+	cancel()                           // клиент "b" отвалился
 	time.Sleep(300 * time.Millisecond) // обработчик успел выйти из очереди
 
 	// 3. Генерация закончилась — модель всё ещё "a", никакого свитча.
