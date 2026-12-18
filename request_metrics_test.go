@@ -64,8 +64,8 @@ func TestJournalRecordsBackendResponse(t *testing.T) {
 	if err := c.buildTable(); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{cfg: c, reqs: newReqLog(), idle: newClosedChan(), current: "a", loadedDef: c.Models[0]}
-	s.proxy = newProxy(s)
+	s := &server{cfg: c, reqs: newReqLog(), current: "a", loadedDef: c.Models[0]}
+	s.proxy = newProxy()
 	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"a","stream":true}`))
 	r.Header.Set("X-Client-Name", "Hermes")
 	rec := httptest.NewRecorder()

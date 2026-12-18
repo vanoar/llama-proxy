@@ -18,8 +18,8 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// monitor — сбор метрик для дашборда. Главное правило: НИЧЕГО не
-// делается в фоне, пока дашборд никто не смотрит. Сэмпл снимается
+// monitor — сбор метрик для дашборда. Фоновая история отдельно читает
+// только данные для оценки энергии. Полный сэмпл снимается
 // только по запросу /_admin/api/stats и не чаще minSampleInterval —
 // сколько бы вкладок ни было открыто, все получают один кэшированный
 // снапшот. Источники выбраны самые дешёвые:
@@ -116,6 +116,9 @@ type modelInfo struct {
 }
 
 type proxyStats struct {
+	QueueIDs     []uint64 `json:"queue_ids,omitempty"`
+	addr         string
+	Paused       map[string]int `json:"paused,omitempty"`
 	Current      string         `json:"current"`
 	BackendID    string         `json:"backend_id"`
 	PID          int            `json:"pid"`
@@ -289,7 +292,11 @@ func (m *monitor) sample() *statsDoc {
 	// --- llama-server
 	pid := doc.Proxy.PID
 	if doc.Proxy.Current != "" && doc.Proxy.Phase != "loading" {
-		doc.Backend = m.sampleBackend(c, pid, now)
+		target := c
+		if doc.Proxy.addr != "" {
+			target = &Config{BackendAddr: doc.Proxy.addr}
+		}
+		doc.Backend = m.sampleBackend(target, pid, now)
 	} else {
 		m.backendAddr = ""
 	}

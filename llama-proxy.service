@@ -17,7 +17,7 @@ ExecStart=/home/youruser/llama-proxy/llama-proxy -config /home/youruser/llama-pr
 ExecReload=/bin/kill -HUP $MAINPID
 # Изменённые параметры применяются с момента reload; модель, уже стоящая
 # в памяти, переподнимется с новыми параметрами при следующем запросе к ней.
-# Требует перезапуска только listen_addr.
+# Требует перезапуска изменение listen_addr или nvidia_smi.
 
 Restart=on-failure
 RestartSec=3

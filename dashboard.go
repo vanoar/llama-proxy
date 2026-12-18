@@ -40,15 +40,24 @@ func (s *server) serveAdminAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(s.mon.stats())
+	case path == "history" && r.Method == "GET":
+		window, err := time.ParseDuration(r.URL.Query().Get("window"))
+		if err != nil || window <= 0 {
+			window = 24 * time.Hour
+		}
+		writeJSON(w, 200, s.history.report(window, s.cfgSnapshot().ElectricityPrice))
+	case path == "benchmark" && r.Method == "GET":
+		writeJSON(w, 200, s.bench.snapshot())
 	case path == "logs" && r.Method == http.MethodGet:
 		after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
 		var lines []string
-		var seq uint64
+		var seq, version uint64
+		var reset bool
 		if s.logs != nil {
-			lines, seq = s.logs.tail(after)
+			lines, seq, version, reset = s.logs.increment(after, r.URL.Query().Get("version"))
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "seq": seq})
-	case r.Method == http.MethodPost && (path == "switch" || path == "unload" || path == "force"):
+		writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "seq": seq, "version": version, "reset": reset})
+	case r.Method == http.MethodPost:
 		// Требуем JSON: кросс-доменная форма/fetch с другого сайта не
 		// сможет отправить такой запрос без CORS-preflight (а его мы не
 		// разрешаем) — простая защита от CSRF из браузера.
@@ -56,6 +65,7 @@ func (s *server) serveAdminAPI(w http.ResponseWriter, r *http.Request) {
 			aiError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16384)
 		s.serveAdminAction(w, r, path)
 	default:
 		aiError(w, http.StatusNotFound, "unknown admin endpoint")
@@ -66,12 +76,27 @@ func (s *server) serveAdminAction(w http.ResponseWriter, r *http.Request, action
 	switch action {
 	case "force":
 		s.mu.Lock()
-		if s.forceCh != nil {
-			close(s.forceCh)
-			s.forceCh = nil
+		if s.phase == "draining" || s.phase == "unloading" {
+			s.dispatchLocked(true)
 		}
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]string{"status": "forced"})
+		writeJSON(w, 200, map[string]string{"status": "forced"})
+	case "cancel", "prioritize":
+		var req struct{ ID uint64 }
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID == 0 {
+			aiError(w, 400, "expected request id")
+			return
+		}
+		if !s.manageQueue(req.ID, action == "cancel") {
+			aiError(w, 409, "запрос уже покинул очередь")
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	case "clear":
+		s.clearHistory()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	case "benchmark", "benchmark/stop":
+		s.serveBenchmark(w, r, action)
 	case "unload":
 		if !s.tryAdmin() {
 			aiError(w, http.StatusConflict, "уже идёт переключение, запущенное с дашборда")
@@ -79,7 +104,7 @@ func (s *server) serveAdminAction(w http.ResponseWriter, r *http.Request, action
 		}
 		go func() {
 			defer s.doneAdmin()
-			s.unload()
+			_, _ = s.acquire(context.Background(), "", 0, false)
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "unloading"})
 	case "switch":
@@ -96,6 +121,13 @@ func (s *server) serveAdminAction(w http.ResponseWriter, r *http.Request, action
 			aiError(w, http.StatusNotFound, "unknown model "+strconv.Quote(req.Model)+", available: "+c.knownNames())
 			return
 		}
+		s.mu.Lock()
+		err := s.blockedLocked(m)
+		s.mu.Unlock()
+		if err != nil {
+			aiError(w, 503, err.Error())
+			return
+		}
 		if _, ok := s.loadedIs(m); ok {
 			writeJSON(w, http.StatusOK, map[string]string{"status": "already loaded"})
 			return
@@ -108,11 +140,13 @@ func (s *server) serveAdminAction(w http.ResponseWriter, r *http.Request, action
 		go func() {
 			defer s.doneAdmin()
 			// count=false: это не запрос генерации, держать in-flight незачем.
-			if _, err := s.doEnsureModel(m, context.Background(), false); err != nil {
+			if _, err := s.acquire(context.Background(), m.Name, 0, false); err != nil {
 				log.Printf("dashboard switch to %s failed: %v", m.Name, err)
 			}
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "switching", "model": m.Name})
+	default:
+		aiError(w, 404, "unknown admin endpoint")
 	}
 }
 
@@ -132,18 +166,6 @@ func (s *server) doneAdmin() {
 	s.mu.Unlock()
 }
 
-// unload выгружает модель (освобождает VRAM) с той же мягкой
-// остановкой, что и свитч: сначала дожидаемся in-flight запросов.
-func (s *server) unload() {
-	s.switchMu.Lock()
-	defer s.switchMu.Unlock()
-	s.setPhase("unloading", "")
-	defer s.setPhase("", "")
-	_ = s.waitIdle(context.Background())
-	log.Printf("dashboard: unloading model")
-	s.stopCurrent()
-}
-
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -151,33 +173,6 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 // --- состояние для дашборда ---------------------------------------------------
-
-func (s *server) setPhase(phase, target string) {
-	s.mu.Lock()
-	s.phase, s.phaseTarget, s.phaseSince = phase, target, time.Now()
-	if phase == "" && s.forceCh != nil {
-		s.forceCh = nil
-	}
-	s.mu.Unlock()
-}
-
-func (s *server) setError(msg string) {
-	s.mu.Lock()
-	s.lastErr, s.lastErrAt = msg, time.Now()
-	s.mu.Unlock()
-}
-
-func (s *server) addQueued(model string, d int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.queued == nil {
-		s.queued = map[string]int{}
-	}
-	s.queued[model] += d
-	if s.queued[model] <= 0 {
-		delete(s.queued, model)
-	}
-}
 
 func (s *server) backendPID() int {
 	s.mu.Lock()
@@ -216,11 +211,24 @@ func (s *server) proxySnapshot(c *Config) proxyStats {
 	if s.lastErr != "" {
 		p.LastErrorAgo = round1(now.Sub(s.lastErrAt).Seconds())
 	}
-	if len(s.queued) > 0 {
-		p.QueuedBy = make(map[string]int, len(s.queued))
-		for k, v := range s.queued {
-			p.QueuedBy[k] = v
-			p.Queued += v
+	p.addr = s.activeAddr
+	if p.addr != "" {
+		p.BackendPort = (&Config{BackendAddr: p.addr}).backendPort()
+	}
+	p.QueuedBy = map[string]int{}
+	for _, t := range s.pending {
+		if t.count {
+			if t.id != 0 {
+				p.QueueIDs = append(p.QueueIDs, t.id)
+			}
+			p.QueuedBy[t.name]++
+			p.Queued++
+		}
+	}
+	p.Paused = map[string]int{}
+	for m, f := range s.failures {
+		if left := time.Until(f.until); left > 0 {
+			p.Paused[m.Name] = int(left.Seconds()) + 1
 		}
 	}
 	return p

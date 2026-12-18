@@ -108,7 +108,7 @@ func TestDashboardRoutes(t *testing.T) {
 	if err := c.buildTable(); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{cfg: c, idle: newClosedChan(), reqs: newReqLog()}
+	s := &server{cfg: c, reqs: newReqLog()}
 	s.logs = newLogTail(nil)
 	s.mon = newMonitor(s)
 
@@ -162,8 +162,8 @@ func TestStreamingThroughStatusWriter(t *testing.T) {
 	if err := c.buildTable(); err != nil {
 		t.Fatal(err)
 	}
-	s := &server{cfg: c, idle: newClosedChan(), reqs: newReqLog(), current: "a", loadedDef: c.Models[0]}
-	s.proxy = newProxy(s)
+	s := &server{cfg: c, reqs: newReqLog(), current: "a", loadedDef: c.Models[0]}
+	s.proxy = newProxy()
 	front := httptest.NewServer(s)
 	defer front.Close()
 

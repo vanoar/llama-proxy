@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"os"
@@ -65,22 +66,19 @@ type Config struct {
 	NvidiaSmi    string `json:"nvidia_smi"`    // дашборд: путь к nvidia-smi ("" -> из PATH, "none" -> не опрашивать GPU)
 	BackendUI    string `json:"backend_ui"`    // дашборд: ссылка на web-UI llama-server ("" -> http://<хост>:<порт backend_addr>/)
 	// дашборд: оценка мощности от розетки = (GPU + CPU + DRAM + power_base_watts) / psu_efficiency
-	PowerBaseWatts *float64    `json:"power_base_watts"` // плата, диски, вентиляторы и т.п. (по умолчанию 50)
-	PSUEfficiency  float64     `json:"psu_efficiency"`   // КПД блока питания, 0..1 (по умолчанию 0.9)
-	Models         []*ModelDef `json:"models"`
+	PowerBaseWatts      *float64        `json:"power_base_watts"` // плата, диски, вентиляторы и т.п. (по умолчанию 50)
+	PSUEfficiency       float64         `json:"psu_efficiency"`   // КПД блока питания, 0..1 (по умолчанию 0.9)
+	Scheduler           SchedulerConfig `json:"scheduler"`
+	FailureCooldown     string          `json:"failure_cooldown"`
+	HistoryRetention    string          `json:"history_retention"`
+	ElectricityPrice    float64         `json:"electricity_price"`
+	cooldown, retention time.Duration
+	Models              []*ModelDef `json:"models"`
 
 	// resolved
 	table map[string]*ModelDef
 	order []*ModelDef
 	loadT time.Duration
-}
-
-// newClosedChan создаёт закрытый канал: начальное значение server.idle
-// («in-flight запросов нет»).
-func newClosedChan() chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-	return ch
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -93,6 +91,9 @@ func loadConfig(path string) (*Config, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return nil, fmt.Errorf("config %s: unexpected data after JSON object", path)
 	}
 	// default-значения
 	if c.ListenAddr == "" {
@@ -114,6 +115,12 @@ func loadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse load_timeout %q: %w", c.LoadTimeout, err)
 	}
+	if c.loadT <= 0 {
+		return nil, errors.New("load_timeout must be positive")
+	}
+	if err := c.defaults(); err != nil {
+		return nil, err
+	}
 	if len(c.Models) == 0 {
 		return nil, fmt.Errorf("config %s: no models defined", path)
 	}
@@ -128,8 +135,10 @@ func (c *Config) buildTable() error {
 	c.table = make(map[string]*ModelDef, len(c.Models)*2)
 	c.order = c.order[:0]
 	seen := map[string]string{} // alias -> model name (для контроля дублей)
-	for _, m := range c.Models {
-		m.Name = strings.TrimSpace(m.Name)
+	for i, m := range c.Models {
+		if m == nil {
+			return fmt.Errorf("config: models[%d] must not be null", i)
+		}
 		if m.Name == "" {
 			return fmt.Errorf("config: model has empty name")
 		}
@@ -194,11 +203,8 @@ func backendArgs(m *ModelDef, port string) []string {
 }
 
 func (c *Config) backendPort() string {
-	parts := strings.Split(c.BackendAddr, ":")
-	if len(parts) == 2 && parts[1] != "" {
-		return parts[1]
-	}
-	return "8081"
+	_, port, _ := net.SplitHostPort(c.BackendAddr)
+	return port
 }
 
 // ---------------------------------------------------------------------------
@@ -208,6 +214,7 @@ func (c *Config) backendPort() string {
 type running struct {
 	cmd  *exec.Cmd
 	done chan struct{}
+	ctx  context.Context
 }
 
 // server — HTTP-прокси, притворяющийся llama-server. Держит ровно один
@@ -217,18 +224,17 @@ type server struct {
 	proxy     *httputil.ReverseProxy
 	startTime time.Time
 
-	mu        sync.Mutex
-	switchMu  sync.Mutex
-	current   string    // ModelDef.Name, "external" или ""
-	loadedDef *ModelDef // конфиг-модель, по которой поднят бэкенд
-	backendID string    // id модели, который сообщает сам бэкенд
-	run       *running
+	mu sync.Mutex
+	scheduler
+	activeAddr string
+	history    *history
+	bench      benchmark
+	current    string    // ModelDef.Name, "external" или ""
+	loadedDef  *ModelDef // конфиг-модель, по которой поднят бэкенд
+	backendID  string    // id модели, который сообщает сам бэкенд
+	run        *running
 
-	// inflight = сколько запросов прямо сейчас прокидывается бэкенду
-	// (идущие генерации/стримы, прокси сам эти коннекты держит и знает,
-	// когда они закончились). idle замыкается, когда inflight становится 0.
 	inflight int
-	idle     chan struct{}
 
 	// Состояние для дашборда (под mu).
 	phase       string    // "", "draining", "loading", "unloading"
@@ -237,9 +243,7 @@ type server struct {
 	loadedAt    time.Time // когда текущая модель стала готова
 	lastErr     string
 	lastErrAt   time.Time
-	queued      map[string]int // модель -> запросов, ждущих в прокси (свитч/очередь)
-	forceCh     chan struct{}  // закрытие = перестать ждать in-flight при свитче
-	adminBusy   bool           // идёт свитч/выгрузка, запущенные с дашборда
+	adminBusy   bool // идёт свитч/выгрузка, запущенные с дашборда
 
 	mon  *monitor
 	logs *logTail
@@ -268,6 +272,10 @@ func (s *server) stopCurrent() {
 	cr := s.run
 	s.run = nil
 	s.current = ""
+	s.activeAddr = ""
+	if s.loadedDef != nil && time.Since(s.loadedAt) >= time.Minute {
+		delete(s.failures, s.loadedDef)
+	}
 	s.loadedDef = nil
 	s.backendID = ""
 	s.loadedAt = time.Time{}
@@ -290,10 +298,7 @@ func (s *server) stopCurrent() {
 	log.Printf("backend stopped")
 }
 
-// start поднимает llama-server для модели m и ждёт готовности.
-func (s *server) start(m *ModelDef) error {
-	c := s.cfgSnapshot()
-
+func (s *server) start(c *Config, m *ModelDef) (*running, error) {
 	env := make([]string, 0, len(os.Environ())+len(m.Env))
 	managed := make(map[string]bool, len(m.Env))
 	for k := range m.Env {
@@ -329,17 +334,23 @@ func (s *server) start(m *ModelDef) error {
 		rc.Stdout = io.MultiWriter(os.Stdout, s.logs)
 		rc.Stderr = io.MultiWriter(os.Stderr, s.logs)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return nil, errors.New("proxy stopping")
+	}
 	if err := rc.Start(); err != nil {
-		return fmt.Errorf("start backend: %w", err)
+		return nil, fmt.Errorf("start backend: %w", err)
 	}
 
 	done := make(chan struct{})
-	s.mu.Lock()
-	s.run = &running{cmd: rc, done: done}
-	s.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	cr := &running{cmd: rc, done: done, ctx: ctx}
+	s.run = cr
 
 	go func() {
 		waitErr := rc.Wait()
+		cancel()
 		close(done)
 		s.mu.Lock()
 		isCurrent := s.run != nil && s.run.cmd == rc
@@ -348,8 +359,16 @@ func (s *server) start(m *ModelDef) error {
 			code = rc.ProcessState.ExitCode()
 		}
 		if isCurrent {
+			if s.loadedDef == m {
+				if time.Since(s.loadedAt) >= time.Minute {
+					delete(s.failures, m)
+				}
+				s.recordFailureLocked(m, true)
+			}
+			s.loadedDef = nil
 			s.run = nil
 			s.current = ""
+			s.activeAddr = ""
 			s.backendID = ""
 			s.loadedAt = time.Time{}
 			s.lastErr = fmt.Sprintf("llama-server (%s) завершился сам: code=%d", m.Name, code)
@@ -360,48 +379,36 @@ func (s *server) start(m *ModelDef) error {
 			log.Printf("backend (%s) exited: code=%d err=%v", m.Name, code, waitErr)
 		}
 	}()
-	return nil
+	return cr, nil
 }
 
-// waitReady паллит /v1/models до готовности и возвращает id модели,
-// который бэкенд сам сообщает (на него и подставляется в поле "model").
-func (s *server) waitReady() (string, error) {
-	c := s.cfgSnapshot()
-	url := "http://" + c.BackendAddr + "/v1/models"
-	deadline := time.Now().Add(c.loadT)
+// Следим за конкретным процессом даже после очистки s.run в Wait.
+func waitReady(c *Config, cr *running) (string, error) {
+	ctx, cancel := context.WithTimeout(cr.ctx, c.loadT)
+	defer cancel()
 	client := &http.Client{Timeout: 3 * time.Second}
-	for time.Now().Before(deadline) {
-		s.mu.Lock()
-		cr := s.run
-		s.mu.Unlock()
-		if cr != nil {
-			select {
-			case <-cr.done:
-				return "", fmt.Errorf("backend exited during model load (see its log above)")
-			default:
-			}
+	for {
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+c.BackendAddr+"/v1/models", nil)
+		if err != nil {
+			return "", err
 		}
-		resp, err := client.Get(url)
-		if err == nil {
-			ok := resp.StatusCode == http.StatusOK
-			body, _ := io.ReadAll(resp.Body)
+		if resp, err := client.Do(req); err == nil {
+			var doc struct{ Data []struct{ ID string } }
+			err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc)
 			resp.Body.Close()
-			if ok {
-				var doc struct {
-					Data []struct {
-						ID string `json:"id"`
-					} `json:"data"`
-				}
-				_ = json.Unmarshal(body, &doc)
-				if len(doc.Data) > 0 {
-					return doc.Data[0].ID, nil
-				}
-				return "", nil
+			if resp.StatusCode == 200 && err == nil && len(doc.Data) > 0 && doc.Data[0].ID != "" {
+				return doc.Data[0].ID, nil
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			if cr.ctx.Err() != nil {
+				return "", errors.New("backend exited during model load")
+			}
+			return "", fmt.Errorf("timed out after %s waiting for backend", c.loadT)
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
-	return "", fmt.Errorf("timed out after %s waiting for backend to become ready", c.loadT)
 }
 
 // loadedIs возвращает реальный id модели и загрузлена ли модель m
@@ -416,173 +423,7 @@ func (s *server) loadedIs(m *ModelDef) (string, bool) {
 	return "", false
 }
 
-// doEnsureModel блокирует до тех пор, пока не загрузится модель m, и
-// возвращает id модели, который сообщает бэкенд. Свитч не прерывает
-// идущие запросы: сначала дожидаются завершения всех in-flight
-// запросов к текущему бэкенду (мягкая остановка), остальные запросы
-// к другой модели копятся в очереди (switchMu) до готового свитча.
-// Если клиент отвалился во время ожидания (ctx canceled), запрос
-// отбрасывается БЕЗ переключения модели — иначе мёртвые запросы
-// гоняли бы модели туда-сюда по кругу вместе с ретраями.
-//
-// CRITICAL: при count=true запрос учитывается в in-flight счётчике,
-// ПОКА ещё не отпущен switchMu. Если посчитать позже,
-// следующий запрос из очереди увидит нулевой счётчик и отрежет
-// только что поднятую модель, пока этот запрос ещё не начал
-// стримиться (микросекундная щель, а клиент получает 502 + ретраи
-// и вечный пинг-понг моделей).
-func (s *server) doEnsureModel(m *ModelDef, ctx context.Context, count bool) (string, error) {
-	if count {
-		s.addQueued(m.Name, 1)
-		defer s.addQueued(m.Name, -1)
-	}
-	s.switchMu.Lock()
-	defer s.switchMu.Unlock()
-
-	// Мягкая остановка: не прерываем идущую генерацию — ждём, пока
-	// закончатся все активные запросы к текущей модели.
-	id, ok := s.loadedIs(m)
-	if !ok {
-		s.setPhase("draining", m.Name)
-		defer s.setPhase("", "")
-		if err := s.waitIdle(ctx); err != nil {
-			log.Printf("request for model %s canceled while waiting for in-flight to drain; skipping switch", m.Name)
-			return "", err
-		}
-		// Пока ждали, модель могла стать запрошенной (запрос, стоявший
-		// раньше в очереди, уже сделал свитч).
-		id, ok = s.loadedIs(m)
-		if !ok {
-			// Клиент ушёл, пока запрос стоял в очереди — модель под
-			// него поднимать бессмысленно.
-			if err := ctx.Err(); err != nil {
-				log.Printf("request for model %s canceled while queued; skipping switch", m.Name)
-				return "", err
-			}
-			s.mu.Lock()
-			old := s.current
-			s.mu.Unlock()
-
-			log.Printf("switching model: %s -> %s", old, m.Name)
-			s.stopCurrent()
-			var err error
-			id, err = s.startAndWait(m)
-			if err != nil {
-				return "", err
-			}
-		}
-	}
-	if ok {
-		log.Printf("model %s already loaded, reuse", m.Name)
-	}
-
-	if count {
-		// Клиент мог уйти прямо перед стартом стрима — тогда и
-		// считать незачем (иначе в счётчике останется "призрак",
-		// который заблокирует следующие свитчи навсегда).
-		if err := ctx.Err(); err != nil {
-			log.Printf("request for model %s canceled; skipping generate", m.Name)
-			return "", err
-		}
-		s.countInflight()
-	}
-	return id, nil
-}
-
-// ensureModel — doEnsureModel для обычного запроса: модель готова
-// И запрос уже учтён в in-flight (свитч больше не дотянется до него).
-func (s *server) ensureModel(m *ModelDef, ctx context.Context) (string, error) {
-	return s.doEnsureModel(m, ctx, true)
-}
-
-// countInflight/uncountInflight ведут счётчик запросов, которые прямо
-// сейчас прокидываются бэкенду (генерация/стрим в работе).
-func (s *server) countInflight() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.inflight == 0 {
-		s.idle = make(chan struct{})
-	}
-	s.inflight++
-}
-
-func (s *server) uncountInflight() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.inflight--
-	if s.inflight == 0 {
-		close(s.idle)
-	}
-}
-
-// waitIdle ждёт, пока не завершатся все in-flight запросы к бэкенду
-// (свитч модели не должен обрывать стримы). Если запрос, который
-// ждёт очереди, отозвали (клиент отвалился) — возвращает ctx-ошибку.
-// Каскадные пробуждения (новый in-flight сразу после дрена)
-// обрабатываются повторной проверкой.
-func (s *server) waitIdle(ctx context.Context) error {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	lastN := -1
-	for {
-		s.mu.Lock()
-		if s.inflight == 0 {
-			s.mu.Unlock()
-			return nil
-		}
-		n := s.inflight
-		ch := s.idle
-		if s.forceCh == nil {
-			s.forceCh = make(chan struct{})
-		}
-		fc := s.forceCh
-		s.mu.Unlock()
-		if n != lastN {
-			log.Printf("model switch deferred: %d in-flight request(s), waiting for them to finish", n)
-			lastN = n
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ch:
-		case <-fc:
-			log.Printf("forced from dashboard: not waiting for %d in-flight request(s)", n)
-			return nil
-		case <-ticker.C:
-			log.Printf("still waiting for in-flight requests to finish")
-		}
-	}
-}
-
-// startAndWait поднимает бэкенд для модели и ждёт готовности (вызывать со
-// захваченным switchMu, но не mu).
-func (s *server) startAndWait(m *ModelDef) (string, error) {
-	s.setPhase("loading", m.Name)
-	if err := s.start(m); err != nil {
-		s.setError(err.Error())
-		return "", err
-	}
-	id, err := s.waitReady()
-	if err != nil {
-		s.stopCurrent()
-		err = fmt.Errorf("failed to load %s: %w", m.Name, err)
-		s.setError(err.Error())
-		return "", err
-	}
-	s.mu.Lock()
-	s.current = m.Name
-	s.loadedDef = m
-	s.backendID = id
-	s.loadedAt = time.Now()
-	s.lastErr = ""
-	s.mu.Unlock()
-	log.Printf("model %s ready (backend id %q)", m.Name, id)
-	return id, nil
-}
-
-// reload перечитывает конфиг-файл и подменяет таблицу моделей на лету
-// (по SIGHUP). Изменения env/args/aliases применяются с момента перечита,
-// listen_addr/backend_addr — при следующем рестарте.
+// Публикуем только полностью проверенный неизменяемый снимок.
 func (s *server) reload(path string) error {
 	c, err := loadConfig(path)
 	if err != nil {
@@ -594,7 +435,7 @@ func (s *server) reload(path string) error {
 	// загруженная модель после обычного reload переподниматься не будет.
 	for i, m := range c.Models {
 		for _, o := range old.Models {
-			if o.Name == m.Name && reflect.DeepEqual(*o, *m) {
+			if old.BackendAddr == c.BackendAddr && old.Cwd == c.Cwd && o.bin(old) == m.bin(c) && reflect.DeepEqual(*o, *m) {
 				c.Models[i] = o
 				break
 			}
@@ -605,7 +446,15 @@ func (s *server) reload(path string) error {
 		return err
 	}
 	s.cfg = c
+	for m := range s.failures {
+		if c.resolve(m.Name) != m {
+			delete(s.failures, m)
+		}
+	}
+	s.dispatchLocked(false)
 	s.mu.Unlock()
+	s.history.setRetention(c.retention)
+	s.pruneHistory(false)
 	log.Printf("config reloaded from %s: %d model(s): %s", path, len(c.Models), c.knownNames())
 	return nil
 }
@@ -731,11 +580,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		defer func() {
-			if sw.observer != nil {
-				stats := sw.observer.finish()
-				s.reqs.update(entry, func(e *reqEntry) { e.inferenceStats = stats })
-			}
 			s.reqs.end(entry, sw.status, sw.n)
+			if entry != nil {
+				s.history.request(*entry)
+			}
 		}()
 	}
 
@@ -768,15 +616,17 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	counted := false
+	var route admission
 	switch {
 	case m != nil:
-		// ensureModel учёл запрос в in-flight ещё до освобождения
-		// lock на свитч — следующий свитч не порежет модель у него
-		// из-под носа.
 		t0 := time.Now()
 		s.reqs.update(entry, func(e *reqEntry) { e.Model, e.Phase, e.waitStart = m.Name, "waiting", t0 })
-		id, err := s.ensureModel(m, r.Context())
+		var ticketID uint64
+		if entry != nil {
+			ticketID = entry.ID
+		}
+		var err error
+		route, err = s.acquire(r.Context(), m.Name, ticketID, true)
 		s.reqs.update(entry, func(e *reqEntry) { e.WaitMs, e.Phase = time.Since(t0).Milliseconds(), "routing" })
 		if err != nil {
 			// Клиент отвалился, пока запрос стоял в очереди:
@@ -785,12 +635,22 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				sw.status = 499
 				return
 			}
-			aiError(w, http.StatusServiceUnavailable, "model switch failed: "+err.Error())
+			code := http.StatusServiceUnavailable
+			if errors.Is(err, errFull) {
+				code = http.StatusTooManyRequests
+			}
+			if errors.Is(err, errRemoved) {
+				code = http.StatusConflict
+			}
+			var retry *blockedError
+			if errors.As(err, &retry) {
+				w.Header().Set("Retry-After", strconv.Itoa(retry.seconds))
+			}
+			aiError(w, code, "model switch failed: "+err.Error())
 			return
 		}
-		counted = true
-		if id != "" {
-			body = rewriteModelField(body, id)
+		if route.id != "" {
+			body = rewriteModelField(body, route.id)
 		}
 	case unknownModel != "":
 		s.reqs.update(entry, func(e *reqEntry) { e.Model = logLabel(unknownModel) })
@@ -798,43 +658,53 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 		s.mu.Lock()
-		cur := s.current
-		s.mu.Unlock()
-		if cur == "" {
-			aiError(w, http.StatusServiceUnavailable, "no model loaded, specify \"model\" in the request (available: "+c.knownNames()+")")
+		if s.current == "" || s.phase != "" || s.closing {
+			s.mu.Unlock()
+			aiError(w, 503, "no model loaded or switching, specify \"model\" in the request (available: "+c.knownNames()+")")
 			return
 		}
-		s.countInflight()
-		counted = true
+		route = s.admitLocked(true)
+		s.mu.Unlock()
 	}
-
+	defer s.release()
+	r = r.WithContext(context.WithValue(r.Context(), backendKey{}, route.addr))
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.Header.Del("Content-Length")
 	r.Header.Del("Transfer-Encoding")
 
-	s.mu.Lock()
-	fwdModel := s.current
-	s.mu.Unlock()
+	fwdModel := route.model
 	s.reqs.update(entry, func(e *reqEntry) { e.Model, e.Phase = fwdModel, "forwarded" })
 	log.Printf("%s %s -> backend (model=%s)", r.Method, r.URL.RequestURI(), fwdModel)
-	if counted {
-		defer s.uncountInflight()
-	}
 	if entry != nil && r.Method == http.MethodPost {
 		switch strings.TrimSuffix(r.URL.Path, "/") {
 		case "/v1/chat/completions", "/v1/completions", "/completion", "/v1/responses", "/v1/messages":
-			sw.observer = &responseObserver{}
+			s.history.activity(1, 0, 0)
+			generating := false
+			defer func() {
+				stats := sw.observer.finish()
+				s.reqs.update(entry, func(e *reqEntry) { e.inferenceStats = stats })
+				if generating {
+					s.history.activity(0, -1, 0)
+				} else {
+					s.history.activity(-1, 0, 0)
+				}
+			}()
+			sw.observer = &responseObserver{start: time.UnixMilli(entry.Start), onToken: func(ms int64) {
+				generating = true
+				s.history.activity(-1, 1, 0)
+				s.reqs.update(entry, func(e *reqEntry) { e.TTFT = &ms })
+			}}
 		}
 	}
 	s.proxy.ServeHTTP(w, r)
 }
 
-func newProxy(s *server) *httputil.ReverseProxy {
+func newProxy() *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		FlushInterval: -1,
 		Director: func(req *http.Request) {
-			backend := s.cfgSnapshot().BackendAddr
+			backend := req.Context().Value(backendKey{}).(string)
 			req.URL.Scheme = "http"
 			req.URL.Host = backend
 			req.Host = backend
@@ -854,7 +724,8 @@ func newProxy(s *server) *httputil.ReverseProxy {
 
 func (s *server) adoptExisting() {
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + s.cfgSnapshot().BackendAddr + "/v1/models")
+	addr := s.cfgSnapshot().BackendAddr
+	resp, err := client.Get("http://" + addr + "/v1/models")
 	if err != nil {
 		return
 	}
@@ -874,7 +745,12 @@ func (s *server) adoptExisting() {
 		id = doc.Data[0].ID
 	}
 	s.mu.Lock()
+	if s.cfg.BackendAddr != addr || s.closing {
+		s.mu.Unlock()
+		return
+	}
 	s.current = "external"
+	s.activeAddr = addr
 	s.backendID = id
 	s.mu.Unlock()
 	log.Printf("WARNING: llama-server already running at %s (model %q). Proxy will adopt it, but cannot kill it on switch — stop that process manually if a switch fails.", s.cfgSnapshot().BackendAddr, id)
@@ -911,26 +787,20 @@ func main() {
 		return
 	}
 
-	s := &server{cfg: c, startTime: time.Now(), idle: newClosedChan(), reqs: newReqLog()}
+	s := &server{cfg: c, startTime: time.Now(), reqs: newReqLog()}
 	s.logs = newLogTail(func() string {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.current
 	})
 	s.mon = newMonitor(s)
-	s.proxy = newProxy(s)
-	s.adoptExisting()
-	if dm := c.startupModel(); dm != nil {
-		// count=false: стартап-загрузка не связана с реальным
-		// запросом, а "призрачный" in-flight навсегда заблокировал
-		// бы первый свитч.
-		if _, err := s.doEnsureModel(dm, context.Background(), false); err != nil {
-			log.Printf("initial load of default model %s failed: %v (next request will retry)", dm.Name, err)
-		}
+	s.proxy = newProxy()
+	s.history = newHistory(time.Now(), c.retention)
+	listener, err := net.Listen("tcp", c.ListenAddr)
+	if err != nil {
+		log.Fatal(err)
 	}
-
-	log.Printf("proxy listening on %s", c.ListenAddr)
-
+	log.Printf("proxy listening on %s", listener.Addr())
 	srv := &http.Server{
 		Addr:              c.ListenAddr,
 		Handler:           s,
@@ -938,9 +808,10 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, notifySignals()...)
+	s.startBackground()
 	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, notifySignals()...)
 		for sgn := range sig {
 			if isReload(sgn) {
 				if err := s.reload(*configFlag); err != nil {
@@ -949,12 +820,12 @@ func main() {
 				continue
 			}
 			log.Printf("signal %v received, shutting down", sgn)
-			s.stopCurrent()
+			s.shutdownBackend()
 			os.Exit(0)
 		}
 	}()
 
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }

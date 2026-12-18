@@ -5,17 +5,23 @@ import (
 	"encoding/json"
 	"mime"
 	"net/http"
+	"strings"
+	"time"
 )
 
 type inferenceStats struct {
+	Output  *int     `json:"output_tokens,omitempty"`
+	TTFT    *int64   `json:"ttft_ms,omitempty"`
 	Input   *int     `json:"input_tokens,omitempty"`
 	Prefill *float64 `json:"prefill_tps,omitempty"`
 	Decode  *float64 `json:"decode_tps,omitempty"`
 }
 
 type usageFields struct {
-	Prompt *int `json:"prompt_tokens"`
-	Input  *int `json:"input_tokens"`
+	Completion *int `json:"completion_tokens"`
+	Output     *int `json:"output_tokens"`
+	Prompt     *int `json:"prompt_tokens"`
+	Input      *int `json:"input_tokens"`
 }
 
 type timingFields struct {
@@ -42,11 +48,13 @@ func tokenRate(rate *float64, count *int, ms float64) *float64 {
 // Owned by one HTTP handler. It observes copies of successful writes and never
 // changes response bytes, buffering or flushing on the client connection.
 type responseObserver struct {
-	media string
-	buf   []byte
-	event []byte
-	skip  bool
-	stats inferenceStats
+	start   time.Time
+	onToken func(int64)
+	media   string
+	buf     []byte
+	event   []byte
+	skip    bool
+	stats   inferenceStats
 }
 
 const maxJSONObservation = 2 << 20
@@ -120,6 +128,13 @@ func (o *responseObserver) finish() inferenceStats {
 }
 
 func (o *responseObserver) parse(p []byte) {
+	if o.media == "text/event-stream" && o.stats.TTFT == nil && !o.start.IsZero() && containsToken(p) {
+		ms := time.Since(o.start).Milliseconds()
+		o.stats.TTFT = &ms
+		if o.onToken != nil {
+			o.onToken(ms)
+		}
+	}
 	if !bytes.Contains(p, []byte(`"usage"`)) && !bytes.Contains(p, []byte(`"timings"`)) {
 		return
 	}
@@ -137,6 +152,13 @@ func (o *responseObserver) parse(p []byte) {
 		doc.Usage = doc.Response.Usage
 	}
 	if u := doc.Usage; u != nil {
+		out := u.Completion
+		if out == nil {
+			out = u.Output
+		}
+		if out != nil && *out >= 0 {
+			o.stats.Output = out
+		}
 		input := u.Prompt
 		if input == nil {
 			input = u.Input
@@ -146,6 +168,9 @@ func (o *responseObserver) parse(p []byte) {
 		}
 	}
 	if t := doc.Timings; t != nil {
+		if o.stats.Output == nil && t.Predicted != nil && *t.Predicted >= 0 {
+			o.stats.Output = t.Predicted
+		}
 		if rate := tokenRate(t.Prompt, t.Read, t.PromptMs); rate != nil {
 			o.stats.Prefill = rate
 		}
@@ -157,4 +182,39 @@ func (o *responseObserver) parse(p []byte) {
 			o.stats.Input = &n
 		}
 	}
+}
+
+// Пустые delta, role, keepalive и usage не являются токенами.
+func containsToken(p []byte) bool {
+	var event struct {
+		Choices []struct {
+			Text  string
+			Delta struct {
+				Content, Reasoning string
+				ReasoningContent   string `json:"reasoning_content"`
+			}
+		}
+		Type, Content string
+		Delta         json.RawMessage
+	}
+	if json.Unmarshal(p, &event) != nil {
+		return false
+	}
+	for _, c := range event.Choices {
+		if c.Text != "" || c.Delta.Content != "" || c.Delta.Reasoning != "" || c.Delta.ReasoningContent != "" {
+			return true
+		}
+	}
+	if event.Content != "" {
+		return true
+	}
+	if strings.HasSuffix(event.Type, ".delta") {
+		var text string
+		return json.Unmarshal(event.Delta, &text) == nil && text != ""
+	}
+	if event.Type == "content_block_delta" {
+		var d struct{ Text, Thinking string }
+		return json.Unmarshal(event.Delta, &d) == nil && (d.Text != "" || d.Thinking != "")
+	}
+	return false
 }

@@ -264,8 +264,8 @@ func TestSwitchWaitsForInflightGeneration(t *testing.T) {
 		t.Fatalf("loadConfig: %v", err)
 	}
 
-	s := &server{cfg: c, startTime: time.Now(), idle: newClosedChan(), reqs: newReqLog()}
-	s.proxy = newProxy(s)
+	s := &server{cfg: c, startTime: time.Now(), reqs: newReqLog()}
+	s.proxy = newProxy()
 	s.mu.Lock()
 	s.current = "a"
 	s.loadedDef = c.resolve("a")
@@ -386,8 +386,8 @@ func TestCanceledQueuedRequestSkipsSwitch(t *testing.T) {
 		t.Fatalf("loadConfig: %v", err)
 	}
 
-	s := &server{cfg: c, startTime: time.Now(), idle: newClosedChan()}
-	s.proxy = newProxy(s)
+	s := &server{cfg: c, startTime: time.Now()}
+	s.proxy = newProxy()
 	s.mu.Lock()
 	s.current = "a"
 	s.loadedDef = c.resolve("a")
@@ -557,8 +557,8 @@ func TestSwitchQueueServesBothRequests(t *testing.T) {
 		t.Fatalf("loadConfig: %v", err)
 	}
 
-	s := &server{cfg: c, startTime: time.Now(), idle: newClosedChan()}
-	s.proxy = newProxy(s)
+	s := &server{cfg: c, startTime: time.Now()}
+	s.proxy = newProxy()
 
 	// Модель "a" "уже загружена": фейковый процесс запускаем руками.
 	cmdA := exec.Command(fakeBin, "--name", "fake-a", "--port", port)

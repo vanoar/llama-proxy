@@ -32,13 +32,16 @@ type reqTimings struct {
 }
 
 type logTail struct {
-	mu      sync.Mutex
-	lines   []string // кольцо
-	next    int
-	full    bool
-	seq     uint64 // номер последней записанной строки (для инкрементального чтения)
-	partial []byte
-	model   func() string
+	mu        sync.Mutex
+	times     [logTailLines]time.Time
+	lastWrite time.Time
+	lines     []string // кольцо
+	next      int
+	full      bool
+	version   uint64
+	seq       uint64 // номер последней записанной строки (для инкрементального чтения)
+	partial   []byte
+	model     func() string
 
 	pending reqTimings // собирается из нескольких строк
 	last    *reqTimings
@@ -82,6 +85,7 @@ func atoiComma(s string) int {
 func (t *logTail) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.lastWrite = time.Now()
 	start := 0
 	for i, c := range p {
 		// \r — прогресс-бары скачивания (-hf): каждую перерисовку
@@ -105,6 +109,7 @@ func (t *logTail) Write(p []byte) (int, error) {
 }
 
 func (t *logTail) addLine(s string) {
+	t.times[t.next] = time.Now()
 	t.lines[t.next] = s
 	t.next = (t.next + 1) % len(t.lines)
 	if t.next == 0 {
@@ -194,8 +199,16 @@ func (t *logTail) liveNow(maxAge time.Duration) liveHint {
 // tail возвращает строки с номером > after (не больше лимита буфера)
 // и номер последней строки.
 func (t *logTail) tail(after uint64) ([]string, uint64) {
+	lines, seq, _, _ := t.increment(after, "")
+	return lines, seq
+}
+func (t *logTail) increment(after uint64, version string) ([]string, uint64, uint64, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	reset := version != "" && version != strconv.FormatUint(t.version, 10)
+	if reset {
+		after = 0
+	}
 	n := t.next
 	if t.full {
 		n = len(t.lines)
@@ -207,9 +220,11 @@ func (t *logTail) tail(after uint64) ([]string, uint64) {
 	out := make([]string, 0, want)
 	for i := uint64(0); i < want; i++ {
 		idx := (t.next - int(want) + int(i) + len(t.lines)) % len(t.lines)
-		out = append(out, t.lines[idx])
+		if t.lines[idx] != "" {
+			out = append(out, t.lines[idx])
+		}
 	}
-	return out, t.seq
+	return out, t.seq, t.version, reset
 }
 
 func (t *logTail) lastTimings() *reqTimings {
@@ -360,5 +375,55 @@ func sortEntries(es []reqEntry) {
 		for j := i; j > 0 && es[j].ID < es[j-1].ID; j-- {
 			es[j], es[j-1] = es[j-1], es[j]
 		}
+	}
+}
+
+func (l *reqLog) prune(cutoff time.Time, reset bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var keep []reqEntry
+	for i := 0; i < len(l.recent); i++ {
+		e := l.recent[(l.pos+i)%len(l.recent)]
+		if !reset && e.Start+e.DurMs >= cutoff.UnixMilli() {
+			keep = append(keep, e)
+		}
+	}
+	l.recent = keep
+	l.pos = len(keep) % reqLogSize
+	if reset {
+		l.total, l.errors = 0, 0
+	}
+}
+func (t *logTail) prune(cutoff time.Time, reset bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	expired := false
+	for i, at := range t.times {
+		if t.lines[i] != "" && (reset || at.Before(cutoff)) {
+			expired = true
+			t.lines[i] = ""
+		}
+	}
+	if expired || reset {
+		t.version++
+	}
+	if reset || t.lastWrite.Before(cutoff) {
+		t.partial = nil
+		t.pending = reqTimings{}
+		t.live = liveHint{}
+	}
+	if reset || t.last != nil && t.last.At < cutoff.UnixMilli() {
+		t.last = nil
+	}
+	if reset {
+		t.full = false
+		t.next = 0
+		t.seq = 0
 	}
 }

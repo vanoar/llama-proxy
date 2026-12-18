@@ -190,6 +190,28 @@ details.controls { border-top: 1px solid var(--border); margin-top: 12px; paddin
   #requests td:nth-child(3) { grid-column: 1 / -1; }
   .row, .gpus { grid-template-columns: minmax(0, 1fr); }
 }
+
+.toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+.toolbar label { display:inline-flex; align-items:center; gap:5px; overflow-wrap:anywhere; }
+.toolbar input { accent-color:var(--series-1); }
+#analytics .card, #benchmark .card { margin-bottom:12px; }
+#analytics .section-head, #benchmark .section-head { justify-content:space-between; }
+#analytics table, #benchmark table { min-width:670px; }
+#analytics td, #benchmark td { padding:8px 6px; overflow-wrap:anywhere; }
+#analytics td.num, #benchmark td.num { white-space:nowrap; }
+#analytics .scroll-x { max-height:330px; }
+#analytics th { position:sticky; top:0; background:var(--surface-1); }
+#timeline { display:flex; gap:2px; height:76px; margin:14px 0 4px; }
+#timeline > div { flex:1; display:flex; flex-direction:column-reverse; border-radius:2px; overflow:hidden; background:var(--surface-2); }
+#timeline > div:hover { outline:1px solid var(--text-muted); }
+.time-axis { display:flex; justify-content:space-between; }
+#bench-models { margin:12px 0; }
+#bench-table:not(:empty) { margin-top:12px; }
+#history-note { margin:8px 0 0; }
+#queue-actions { margin-bottom:10px; }
+#queue-actions:empty { display:none; }
+#queue-actions > div { padding:6px; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+#queue-actions span { flex:1; min-width:120px; }
 </style>
 </head>
 <body>
@@ -210,7 +232,7 @@ details.controls { border-top: 1px solid var(--border); margin-top: 12px; paddin
   </label>
 </header>
 <main>
-  <nav aria-label="Разделы дашборда"><a href="#overview">Модель</a><a href="#accelerators">Видеокарты</a><a href="#system-section">Система</a><a href="#journal">Запросы</a></nav>
+  <nav aria-label="Разделы дашборда"><a href="#overview">Модель</a><a href="#accelerators">Видеокарты</a><a href="#system-section">Система</a><a href="#journal">Запросы</a><a href="#analytics">История</a><a href="#benchmark">Бенчмарк</a></nav>
   <section id="overview" aria-labelledby="overview-title">
     <div class="section-head"><h2 id="overview-title">Работа модели</h2></div>
     <div class="row">
@@ -296,10 +318,64 @@ details.controls { border-top: 1px solid var(--border); margin-top: 12px; paddin
   <section id="journal" aria-labelledby="journal-title">
     <div class="section-head"><h2 id="journal-title">Запросы через прокси</h2><span class="sub" id="req-note"></span></div>
     <div class="card">
-      <div class="scroll-x" id="requests"></div>
+      <div id="queue-actions"></div><div class="scroll-x" id="requests"></div>
     </div>
   </section>
 
+  <section id="analytics" aria-labelledby="analytics-title">
+    <div class="section-head">
+      <h2 id="analytics-title">История</h2>
+      <div class="toolbar">
+        <select id="window" class="btn" aria-label="Период истории">
+          <option value="1h">За час</option>
+          <option value="24h" selected>За сутки</option>
+          <option value="168h">За неделю</option>
+          <option value="720h">За 30 дней</option>
+        </select>
+        <button id="clear" class="btn">Очистить историю</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="card">
+        <h2>Время работы сервера <span class="right" id="tracked"></span></h2>
+        <div class="stack" id="distribution"></div>
+        <div class="legend" id="time-legend"></div>
+        <p class="small sec">Оценка по запросам через прокси и бенчмарку. Для ответов без потоковой передачи всё время входит в ожидание ответа.</p>
+      </div>
+      <div class="card">
+        <h2>Активность <span class="right" id="activity-note"></span></h2>
+        <div id="timeline" role="img" aria-label="Доли состояний сервера по времени"></div>
+        <div class="time-axis muted small" id="time-axis"></div>
+        <div class="kv task-detail" id="energy-history"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <select class="btn" id="group" aria-label="Группировка">
+          <option value="models">По моделям</option>
+          <option value="clients">По клиентам</option>
+          <option value="switches">Загрузки и выгрузки</option>
+        </select>
+        <span class="sec small" id="group-note"></span>
+      </div>
+      <div class="scroll-x task-detail" id="history-table"></div>
+      <div class="muted small" id="history-note"></div>
+    </div>
+  </section>
+  <section id="benchmark" aria-labelledby="bench-title">
+    <div class="section-head"><h2 id="bench-title">Бенчмарк моделей</h2><span class="sub" id="bench-note"></span></div>
+    <div class="card">
+      <div class="sec">Два одинаковых для всех моделей задания, до 128 токенов на ответ. Тест меняет загруженную модель и занимает GPU. Для сравнения выберите время без другой нагрузки.</div>
+      <div id="bench-models" class="toolbar"></div>
+      <div class="toolbar">
+        <button id="bench-start" class="btn primary">Запустить тест</button>
+        <button id="bench-stop" class="btn" disabled>Остановить</button>
+        <span class="small sec" role="status" id="bench-status"></span>
+      </div>
+      <div class="scroll-x" id="bench-table"></div>
+      <p class="small muted">TTFT отсчитывается после загрузки. Знак ≈ означает расчёт скорости по времени потока. VRAM — максимум по замерам всех видеокарт. Расход энергии оценён для всего сервера. Прочерк означает, что измерения нет.</p>
+    </div>
+  </section>
   <section class="card">
     <details id="log-details">
       <summary>Лог бэкенда</summary>
@@ -439,7 +515,8 @@ async function post(path, body) {
     try { msg = (await r.json()).error.message; } catch (e) {}
     alert("Ошибка: " + msg);
   }
-  tick(true);
+  if (r.ok) { lastReportAt=0; tick(true); }
+  return r.ok;
 }
 
 function switchTo(name) {
@@ -528,6 +605,7 @@ function renderModel(d) {
     let act;
     if (cur) act = el("span", { class: "pill" }, el("span", { class: "dot good" }), "загружена");
     else if (target) act = el("span", { class: "pill" }, el("span", { class: "dot warning" }), p.phase === "loading" ? "загружается" : "в очереди");
+    else if (p.paused?.[m.name]) act = el("span", {class:"pill"}, "Пауза " + dur(p.paused[m.name]));
     else act = el("button", { class: "btn", disabled: busy, onclick: () => switchTo(m.name) }, "Загрузить");
     const q = p.queued_by?.[m.name];
     return el("div", { class: "model" + (cur ? " cur" : "") },
@@ -581,7 +659,8 @@ function renderTasks(d) {
   const partial = b?.engine === "strata" && !b.metrics;
   const hasActivity = b && (b.metrics || b.slots_api) && !partial;
   const summary = [];
-  if (!p.current) summary.push("Модель не загружена");
+  if (p.phase==="loading") summary.push("Загружается "+p.phase_target);
+  else if (!p.current) summary.push("Модель не загружена");
   else if (!hasActivity) summary.push("Нет данных об активности");
   else if (!b.processing) summary.push("Нет активных запросов");
   else if (b.processing === 1 && b.generating === 1) summary.push("1 запрос генерирует ответ");
@@ -782,8 +861,14 @@ function renderTemps(d) {
 function renderRequests(d) {
   const r = d.requests || {};
   const active = r.active || [], recent = r.recent || [];
-  $("req-note").textContent = `Сейчас ${nf(active.length)} · завершено с запуска ${nf(r.total || 0)} · ошибок 5xx ${nf(r.errors || 0)}`;
+  $("req-note").textContent = `Сейчас ${nf(active.length)} · завершено ${nf(r.total || 0)} · ошибок 5xx ${nf(r.errors || 0)}`;
   const rows = [...active.map(x => ({ ...x, active: true })), ...recent];
+  const positions=new Map((d.proxy.queue_ids||[]).map((id,i)=>[id,i]));
+  put("queue-actions", active.filter(x=>x.phase==="waiting" && positions.has(x.id))
+    .sort((a,b)=>positions.get(a.id)-positions.get(b.id)).map(x =>
+    el("div", {class:"toolbar"}, el("span", {}, (positions.get(x.id)+1)+". Запрос #"+x.id+" · "+x.model+" · "+(x.client||"без имени")+" · "+ms(x.wait_ms)),
+      el("button",{class:"btn", disabled:!positions.get(x.id), onclick:()=>post("prioritize",{id:x.id})},"В начало"),
+      el("button",{class:"btn", onclick:()=>{if(confirm("Отменить запрос #"+x.id+"?"))post("cancel",{id:x.id})}},"Отменить"))));
   if (!rows.length) { put("requests", el("div", { class: "empty" }, "Запросов пока не было")); return; }
   const phases = { receiving: "Приём запроса", waiting: "Ждёт модель", routing: "Подготовка", forwarded: "Передан модели", responding: "Передача ответа" };
   const status = x => {
@@ -792,14 +877,14 @@ function renderRequests(d) {
     if (x.status >= 400) return el("span", { class: "state" }, el("span", { class: "dot " + (x.status >= 500 ? "critical" : "serious") }), x.status);
     return x.status || "—";
   };
-  const headings = ["Начало", "Клиент", "Запрос", "Модель", "Статус", "Вход, ток.", "Префилл, ток/с", "Генерация, ток/с", "Ожидание модели", "До первых данных", "Всего", "Ответ"];
+  const headings = ["Начало", "Клиент", "Запрос", "Модель", "Статус", "Вход, ток.", "Выход, ток.", "TTFT", "Префилл, ток/с", "Генерация, ток/с", "Ожидание модели", "До первых данных", "Всего", "Ответ"];
   put("requests", el("table", {},
     el("thead", {}, el("tr", {}, headings.map((name, i) => el("th", { scope: "col", class: i >= 5 ? "num" : "" }, name)))),
     el("tbody", {}, rows.map(x => {
       const cells = [
         clockTime.format(x.start),
         el("span", { class: "client-label", title: x.client || "" }, x.client || "не указан"),
-        x.method + " " + x.path, x.model || "—", status(x), nf(x.input_tokens), nf(x.prefill_tps, 1), nf(x.decode_tps, 1),
+        x.method + " " + x.path, x.model || "—", status(x), nf(x.input_tokens), nf(x.output_tokens), x.ttft_ms==null?"—":ms(x.ttft_ms), nf(x.prefill_tps, 1), nf(x.decode_tps, 1),
         x.wait_ms > 0 || x.phase === "waiting" ? ms(x.wait_ms) : "—",
         x.first_data_ms == null ? "—" : ms(x.first_data_ms),
         ms(x.dur_ms), x.active ? "—" : bytes(x.bytes)
@@ -808,33 +893,152 @@ function renderRequests(d) {
     }))));
 }
 
+// --- История и тесты моделей ----------------------------------------------------
+const phaseLabels = ["До первого токена / ответ целиком", "Генерация", "Смена модели", "Простой"];
+const phaseColors = ["var(--series-3)", "var(--series-1)", "var(--series-4)", "var(--track)"];
+const stamp = t => new Date(t).toLocaleString("ru-RU", {day:"2-digit", month:"2-digit",hour:"2-digit",minute:"2-digit"});
+const historyDur = n => n>0 && n<60 ? nf(n,1)+" с" : dur(n);
+const sum = a => a.reduce((x,y)=>x+y,0);
+let lastReportAt = 0, report = null, reportSeq = 0, modelList = "", benchBusy = false;
+function dataTable(headings, rows) {
+  if (!rows.length) return el("div", {class:"empty"}, "За этот период данных нет");
+  const row = (tag,cells) => el("tr",{},cells.map((v,i)=>el(tag,{class:i?"num":""},v)));
+  return el("table",{},el("thead",{},row("th",headings)),el("tbody",{},rows.map(r=>row("td",r))));
+}
+function renderGroup() {
+  if (!report) return;
+  const group = $("group").value, rows = report[group] || [];
+  if (group === "switches") {
+    put("group-note","Последние 512 событий · время без ожидания очереди");
+    put("history-table",dataTable(["Завершение","Было","Стало","Время","Результат"],
+      rows.map(x=>[stamp(x.at),x.from||"—",x.to||"Выгрузка",ms(x.seconds*1000),x.failed?"Ошибка":"Готово"])));
+    return;
+  }
+  put("group-note","Скорости и TTFT усреднены по доступным замерам"+(report.truncated?" · последние 20 000 запросов":""));
+  const head = [group==="models"?"Модель":"Клиент","Запросы","Ошибки","Вход, ток.","Выход, ток.","Префилл, ток/с","Генерация, ток/с","TTFT"];
+  put("history-table",dataTable(head,rows.map(x=>[
+    x.name||"Не указан",nf(x.requests),nf(x.errors),x.input_samples?nf(x.input_tokens):"—",x.output_samples?nf(x.output_tokens):"—",
+    x.prefill_samples?nf(x.prefill_sum/x.prefill_samples,1):"—",x.decode_samples?nf(x.decode_sum/x.decode_samples,1):"—",x.ttft_samples?ms(x.ttft_sum_ms/x.ttft_samples):"—"
+  ])));
+}
+function renderHistory(h) {
+  report=h;
+  const total=sum(h.seconds), share=n=>total?100*n/total:0;
+  put("tracked",historyDur(total));
+  put("distribution", h.seconds.map((n,i)=>n?el("div",{style:"background:"+phaseColors[i]+";flex:"+n}):null));
+  put("time-legend",h.seconds.map((n,i)=>[
+    el("div",{class:"sw",style:"background:"+phaseColors[i]}),el("span",{},phaseLabels[i]),
+    el("span",{class:"v"},historyDur(n)+" · "+nf(share(n),1)+"%")
+  ]).flat());
+  for(const opt of $("window").options){
+    const hours=parseInt(opt.value);
+    opt.disabled=hours*3600>h.retention && hours>1;
+  }
+  if($("window").selectedOptions[0].disabled){
+    $("window").value=[...$("window").options].filter(o=>!o.disabled).at(-1).value;
+    lastReportAt=0;refreshAnalytics();return;
+  }
+  const end=last.now, span=Math.min(h.retention,parseInt($("window").value)*3600)*1000;
+  put("activity-note","Событий смены модели · "+nf((h.switches||[]).length));
+  put("timeline",h.series.map((col,i)=>{
+    const tip=[stamp(end-span+span*i/h.series.length),...col.map((n,j)=>phaseLabels[j]+" · "+historyDur(n))].join("\n");
+    return el("div",{title:tip},col.map((n,j)=>n?el("div",{style:"background:"+phaseColors[j]+";flex:"+n}):null));
+  }));
+  put("time-axis",el("span",{},stamp(end-span)),el("span",{},"Сейчас"));
+  put("energy-history",el("span",{},h.covered?"Измерено за "+dur(h.covered):"Энергия"),
+    el("b",{},h.covered?nf(h.kwh,3)+" кВт·ч"+(h.price?" · "+nf(h.price*h.kwh,2)+" ₽":""):"Нет полных замеров"));
+  const ttl = h.retention%86400===0 ? (h.retention/86400)+" дн." : dur(h.retention);
+  put("history-note","Автоудаление через "+ttl+" · Сбор с "+stamp(h.reset_at)+" · При перезапуске прокси история очищается");
+  renderGroup();
+}
+function renderBenchmark(b) {
+  benchBusy=b.running;
+  const results=b.results||[];
+  put("bench-note",b.running?"Идёт тест":b.stopped?"Остановлен":b.finished?"Завершён · "+stamp(b.finished):"");
+  put("bench-status",b.total?(b.current?b.current+" · ":"")+results.length+" из "+b.total:"Выберите до восьми моделей");
+  $("bench-start").disabled=b.running;
+  $("bench-stop").disabled=!b.running;
+  $("bench-models").querySelectorAll("input").forEach(i=>i.disabled=b.running);
+  put("bench-table",results.length?dataTable(["Модель / тест","Ожидание","TTFT","Префилл, ток/с","Генерация, ток/с","Выход, ток.","VRAM, МиБ","Вт·ч / 1 тыс. ток.","Время"],
+    results.map(r=>[r.model+" / "+r.test+(r.error?" · "+r.error:""),ms(r.wait*1000),r.ttft_ms==null?"—":ms(r.ttft_ms),
+      nf(r.prefill_tps,1),(r.estimated_decode?"≈ ":"")+nf(r.decode_tps,1),nf(r.output_tokens),nf(r.vram_mib),
+      r.wh!=null&&r.output_tokens?nf(r.wh*1000/r.output_tokens,2):"—",ms(r.seconds*1000)])):null);
+}
+function clearCharts(){
+  hist.gen=[];hist.prefill=[];hist.cpu=[];hist.pwr=[];hist.gpu={};
+  logSeq=0;
+  $("log").textContent="";
+  pollLog();
+}
+async function refreshAnalytics(){
+  const names=last.models.map(m=>m.name);
+  if(modelList!==JSON.stringify(names)){
+    modelList=JSON.stringify(names);
+    put("bench-models",names.map(name=>el("label",{},el("input",{type:"checkbox",value:name,checked:name===last.proxy.current}),name)));
+  }
+  if(Date.now()-lastReportAt< (benchBusy?1000:10000)) return;
+  lastReportAt=Date.now();
+  const seq=++reportSeq;
+  const get=async path=>{
+    const r=await fetch("/_admin/api/"+path,{cache:"no-store"});
+    if(!r.ok)throw new Error(r.status);
+    return r.json();
+  };
+  try{
+    const [h,b]=await Promise.all([get("history?window="+$("window").value),get("benchmark")]);
+    if(seq!==reportSeq)return;
+    if(report && report.reset_at!==h.reset_at)clearCharts();
+    renderHistory(h);
+    renderBenchmark(b);
+  }catch(e){if(seq===reportSeq)put("history-note","Не удалось обновить историю и бенчмарк");console.error(e)}
+}
+$("window").onchange=()=>{lastReportAt=0;if(last)refreshAnalytics()};
+$("group").onchange=renderGroup;
+$("clear").onclick=async()=>{
+  if(!confirm("Удалить историю, журнал завершённых запросов, лог дашборда и результаты тестов из памяти прокси? Активные запросы продолжат работу."))return;
+  if(await post("clear")){
+    reportSeq++;report=null;lastReportAt=0;
+    clearCharts();
+    if(last)refreshAnalytics();
+  }
+};
+$("bench-start").onclick=()=>{
+  const models=[...$("bench-models").querySelectorAll("input:checked")].map(x=>x.value);
+  if(!models.length||models.length>8){alert("Выберите от одной до восьми моделей");return}
+  if(confirm("Запустить "+models.length*2+" тестов? Последняя проверенная модель останется загруженной."))post("benchmark",{models});
+};
+$("bench-stop").onclick=()=>post("benchmark/stop");
+
+
 // --- лог (опрашивается только когда раскрыт) ------------------------------------
 
-let logSeq = 0, logTimer = null, logGeneration = 0;
+let logSeq = 0, logVersion = 0, logTimer = null, logGeneration = 0;
 async function pollLog() {
   clearTimeout(logTimer);
   const generation = ++logGeneration;
   if (!$("log-details").open || document.hidden || !curInterval()) return;
   try {
-    const r = await fetch("/_admin/api/logs?after=" + logSeq);
+    const r = await fetch("/_admin/api/logs?after=" + logSeq + "&version=" + logVersion);
     if (!r.ok) throw new Error(r.status);
     const j = await r.json();
     if (generation !== logGeneration) return;
     const pre = $("log");
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-    if (j.seq < logSeq || !logSeq) pre.textContent = "";
+    if (j.seq < logSeq || !logSeq || j.reset) pre.textContent = "";
     if (j.lines && j.lines.length) {
+      if (pre.textContent.startsWith("(пусто")) pre.textContent="";
       pre.textContent += j.lines.join("\n") + "\n";
       const lines = pre.textContent.split("\n");
-      if (lines.length > 600) pre.textContent = lines.slice(-500).join("\n");
+      if (lines.length > 301) pre.textContent = lines.slice(-301).join("\n");
       if (atBottom) pre.scrollTop = pre.scrollHeight;
     }
     if (!pre.textContent) pre.textContent = "(пусто — лог появится после запуска модели прокси)";
     logSeq = j.seq;
+    logVersion = j.version;
   } catch (e) {}
   if (generation === logGeneration) logTimer = setTimeout(pollLog, Math.max(2000, curInterval()));
 }
-$("log-details").addEventListener("toggle", () => { if ($("log-details").open) { logSeq = 0; $("log").textContent = curInterval() ? "" : "Обновление приостановлено"; } pollLog(); });
+$("log-details").addEventListener("toggle", () => { if (!$("log-details").open) $("log").textContent=""; else { logSeq = 0; $("log").textContent = curInterval() ? "" : "Обновление приостановлено"; } pollLog(); });
 
 // --- цикл опроса ------------------------------------------------------------------
 
@@ -851,6 +1055,7 @@ async function tick(once) {
     if (my !== tickGen) return;
     failCount = 0;
     render(doc);
+    refreshAnalytics();
   } catch (e) {
     if (my !== tickGen) return;
     gapBeforeNext = true;
