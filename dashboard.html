@@ -628,7 +628,7 @@ function renderSpeed(d) {
   addSample(hist.gen, d.now, p.current ? b.gen_live_tps : null);
   addSample(hist.prefill, d.now, p.current && b.prompting ? b.prefill_live_tps : null);
   put("gen-live", nf(live, live < 100 ? 1 : 0), el("span", { class: "unit" }, "ток/с"));
-  const label = reading ? "Чтение промпта · новые токены" : "Общая скорость генерации";
+  const label = reading ? (b.engine === "maya" && b.prompting > 1 ? "Суммарное чтение промптов" : "Чтение промпта · новые токены") : "Общая скорость генерации";
   $("live-label").textContent = label + (p.current && live == null ? " · нет замера" : "");
   $("parallel-prefill").textContent = b.prompting && b.generating ? "Чтение промпта · " + (b.prefill_live_tps == null ? "нет замера" : nf(b.prefill_live_tps, 1) + " ток/с") : "";
   spark($("spark-gen"), reading ? hist.prefill : hist.gen, 0, v => nf(v, 1) + " ток/с");
@@ -656,7 +656,8 @@ function renderTasks(d) {
   const b = d.backend, p = d.proxy;
   const slots = b?.slots || [];
   const stateName = { idle: "свободен", prompt: "чтение промпта", gen: "генерация", busy: "фаза неизвестна", unknown: "фаза неизвестна" };
-  const partial = b?.engine === "strata" && !b.metrics;
+  const maya = b?.engine === "maya";
+  const partial = (maya || b?.engine === "strata") && !b.metrics;
   const hasActivity = b && (b.metrics || b.slots_api) && !partial;
   const summary = [];
   if (p.phase==="loading") summary.push("Загружается "+p.phase_target);
@@ -671,8 +672,8 @@ function renderTasks(d) {
     if (b.generating) summary.push("генерация: " + nf(b.generating));
     if (b.processing > b.generating + b.prompting) summary.push("фаза неизвестна");
   }
-  if (hasActivity && b.generating && b.gen_live_tps != null) summary.push(nf(b.gen_live_tps, 1) + " ток/с");
-  if (hasActivity && b.prompting && !b.generating && b.prefill_live_tps != null) summary.push(nf(b.prefill_live_tps, 1) + " ток/с");
+  if (hasActivity && b.generating && b.gen_live_tps != null) summary.push((maya && b.processing > 1 ? "Генерация суммарно " : "") + nf(b.gen_live_tps, 1) + " ток/с");
+  if (hasActivity && b.prompting && !b.generating && b.prefill_live_tps != null) summary.push((maya && b.processing > 1 ? "Суммарно " : "") + nf(b.prefill_live_tps, 1) + " ток/с");
   $("task-summary").textContent = summary.join(" · ");
   const activeRequests = d.requests?.active || [];
   const clients = [...new Set(activeRequests.map(r => r.client || "не указан"))];
@@ -680,7 +681,7 @@ function renderTasks(d) {
   $("queues").textContent = b?.metrics && !b.deferred && !p.queued
     ? "Очередь пуста"
     : "В очереди бэкенда: " + (b?.metrics ? nf(b.deferred) : "—") + " · В очереди прокси: " + nf(p.queued);
-  $("slots-note").textContent = b?.error || (b?.metrics && !b.slots_api ? "Нет данных о слотах" : "");
+  $("slots-note").textContent = b?.error || (b?.metrics && !b.slots_api && (!maya || b.processing) ? "Нет данных о слотах" : "");
   const progress = s => {
     if (s.state !== "prompt" || !s.prompt_total) return "";
     return s.prompt_read != null
@@ -698,12 +699,12 @@ function renderTasks(d) {
   put("solo", solo ? [el("strong", {}, "Одиночный запрос Strata"), el("div", { class: "small sec" }, details.filter(Boolean).join(" · "))] : []);
   const batch = slots.filter(s => !s.solo);
   const active = batch.filter(s => s.state !== "idle");
-  $("batch").textContent = b?.engine === "strata" && batch.length ? `Слоты пакетной обработки · занято ${active.length} из ${batch.length}` : "";
+  $("batch").textContent = maya && active.length ? "Maya · скорость каждого запроса" : b?.engine === "strata" && batch.length ? `Слоты пакетной обработки · занято ${active.length} из ${batch.length}` : "";
   const rows = b?.engine === "strata" ? active : [...active, ...batch.filter(s => s.state === "idle")];
   if (!rows.length) { put("slots"); return; }
   const stateDot = { idle: "idle", prompt: "warning", gen: "good", busy: "warning", unknown: "warning" };
   put("slots", el("table", {},
-    el("thead", {}, el("tr", {}, el("th", {}, "слот"), el("th", {}, "состояние"), el("th", { class: "num" }, "сгенерировано"), el("th", { class: "num" }, "ток/с"), el("th", { class: "num" }, "идёт"), el("th", { class: "num" }, "ctx"))),
+    el("thead", {}, el("tr", {}, el("th", {}, maya ? "запрос" : "слот"), el("th", {}, "состояние"), el("th", { class: "num" }, maya ? "выдано" : "сгенерировано"), el("th", { class: "num" }, "ток/с"), el("th", { class: "num" }, "идёт"), el("th", { class: "num" }, maya ? "вход" : "ctx"))),
     el("tbody", {}, rows.map(s => el("tr", {},
       el("td", {}, "#" + s.id),
       el("td", {}, el("span", { class: "state" }, el("span", { class: "dot " + stateDot[s.state] }), stateName[s.state] || "фаза неизвестна"),
@@ -711,7 +712,7 @@ function renderTasks(d) {
       el("td", { class: "num" }, s.state === "idle" ? el("span", { class: "muted" }, nf(s.n_decoded)) : nf(s.n_decoded)),
       el("td", { class: "num" }, s.tps === null || s.tps === undefined ? "—" : nf(s.tps, 1)),
       el("td", { class: "num" }, s.state === "idle" ? "—" : dur(s.elapsed)),
-      el("td", { class: "num" }, nf(s.n_ctx)))))));
+      el("td", { class: "num" }, nf(maya ? s.prompt_total : s.n_ctx)))))));
 }
 
 function renderGPUs(d) {

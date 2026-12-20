@@ -13,7 +13,9 @@ import (
 
 type strataDoc struct {
 	Engine *struct {
-		Version string `json:"version"`
+		Version     string `json:"version"`
+		MayaVersion string `json:"maya_version"`
+		MaxContext  int    `json:"max_context"`
 	} `json:"engine"`
 	Live *struct {
 		State        string   `json:"state"` // idle | reading | generating | unloaded
@@ -24,6 +26,8 @@ type strataDoc struct {
 		Generated    *int64   `json:"generated"`
 		ElapsedS     *float64 `json:"elapsed_s"`
 		TokS         *float64 `json:"tok_s"`
+		Active       int      `json:"active"`
+		Writing      int      `json:"writing"`
 		Parallel     int      `json:"parallel"`
 		Running      int      `json:"running"`
 		PrefillRate  *float64 `json:"prefill_tok_s_mean"`
@@ -67,9 +71,16 @@ func applyStrata(b *backendStats, body []byte) bool {
 	}
 	lv := d.Live
 	b.Engine, b.Metrics, b.SlotsAPI = "strata", true, true
+	maya := d.Engine.MayaVersion != ""
+	if maya {
+		b.Engine = "maya"
+	}
 	nctx := 0
 	if b.Props != nil {
 		nctx = b.Props.NCtx
+	}
+	if maya && d.Engine.MaxContext > 0 {
+		nctx = d.Engine.MaxContext
 	}
 	phase := func(s string) string {
 		switch s {
@@ -84,13 +95,13 @@ func applyStrata(b *backendStats, body []byte) bool {
 	}
 	// Strata reports one engine-level mean on newly read (uncached) tokens.
 	// Do not attribute it to individual parallel slots.
-	if lv.State == "reading" && lv.PrefillRate != nil && *lv.PrefillRate >= 0 {
+	if !maya && lv.State == "reading" && lv.PrefillRate != nil && *lv.PrefillRate >= 0 {
 		b.PrefillLiveTPS = lv.PrefillRate
 	}
 	slotGen := false
 	for _, s := range lv.Slots {
 		st := slotStats{ID: s.Slot, NCtx: nctx, State: phase(s.State), NDecoded: s.Generated, TPS: s.TokS, Elapsed: s.ElapsedS}
-		if st.State == "prompt" {
+		if st.State == "prompt" || maya {
 			st.PromptTotal = s.PromptTokens
 			st.PromptRead = s.PromptRead
 		}
@@ -102,7 +113,7 @@ func applyStrata(b *backendStats, body []byte) bool {
 	// Запрос вне слотов (одиночный «solo path» или без --batch вообще):
 	// его состояние — это live.* верхнего уровня.
 	livePhase := phase(lv.State)
-	if livePhase != "idle" && (lv.OutsideSlots > 0 || (lv.Parallel == 0 && lv.State != "")) {
+	if !maya && livePhase != "idle" && (lv.OutsideSlots > 0 || (lv.Parallel == 0 && lv.State != "")) {
 		st := slotStats{ID: -1, Solo: true, NCtx: nctx, State: phase(lv.State)}
 		if lv.Generated != nil {
 			st.NDecoded = *lv.Generated
@@ -136,8 +147,32 @@ func applyStrata(b *backendStats, body []byte) bool {
 		b.Processing = lv.Running
 	}
 	b.Deferred = max(lv.Queued, lv.Waiting)
+	if maya {
+		// Route IDs are stable for a request. Never assign aggregate rates to a single row.
+		if len(lv.Slots) == 0 {
+			b.SlotsAPI = false
+			b.Processing = max(0, lv.Active)
+			b.Generating = min(b.Processing, max(0, lv.Writing))
+			if b.Processing == 0 && (livePhase == "gen" || livePhase == "prompt") {
+				b.Processing = 1
+			}
+			if livePhase == "prompt" {
+				b.Prompting = b.Processing - b.Generating
+			}
+			if livePhase == "gen" && b.Processing == 1 {
+				b.Generating = 1
+			}
+			if b.Prompting == 1 && livePhase == "prompt" {
+				b.PrefillLiveTPS = lv.PrefillRate
+			}
+		} else {
+			b.Processing = len(b.Slots)
+			b.PrefillLiveTPS = sumMayaRates(b.Slots, "prompt")
+			b.GenLiveTPS = sumMayaRates(b.Slots, "gen")
+		}
+	}
 	allPhasesKnown := b.Processing == b.Prompting+b.Generating
-	if lv.TokS != nil && (b.Generating > 0 || !allPhasesKnown) {
+	if (!maya || len(lv.Slots) == 0) && lv.TokS != nil && (b.Generating > 0 || !allPhasesKnown) {
 		v := round1(*lv.TokS)
 		b.GenLiveTPS = &v
 	} else if b.Processing == b.Prompting && (livePhase == "idle" || b.Prompting > 0) {
@@ -171,8 +206,31 @@ func applyStrata(b *backendStats, body []byte) bool {
 		}
 		b.last = lt
 	}
-	if d.Engine.Version != "" && b.Props != nil && b.Props.Build == "" {
+	if maya && b.Props != nil && b.Props.Build == "" {
+		b.Props.Build = "Maya " + strings.TrimSpace(d.Engine.MayaVersion)
+	} else if d.Engine.Version != "" && b.Props != nil && b.Props.Build == "" {
 		b.Props.Build = "strata " + strings.TrimSpace(d.Engine.Version)
 	}
 	return true
+}
+
+// A missing reading is not a zero and should not depress the total.
+func sumMayaRates(rows []slotStats, phase string) *float64 {
+	var total float64
+	found := false
+	for _, s := range rows {
+		if s.State != phase {
+			continue
+		}
+		if s.TPS == nil || *s.TPS < 0 {
+			return nil
+		}
+		total += *s.TPS
+		found = true
+	}
+	if !found {
+		return nil
+	}
+	total = round1(total)
+	return &total
 }

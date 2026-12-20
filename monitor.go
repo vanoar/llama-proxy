@@ -67,6 +67,7 @@ type monitor struct {
 	backendPID  int
 	backendAddr string
 	strata      bool
+	maya        bool
 	props       *backendProps
 
 	cpuModel string
@@ -340,7 +341,7 @@ func describeModel(md *ModelDef) modelInfo {
 func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats {
 	if m.backendPID != pid || m.backendAddr != c.BackendAddr {
 		m.backendPID, m.backendAddr = pid, c.BackendAddr
-		m.props, m.strata = nil, false
+		m.props, m.strata, m.maya = nil, false, false
 		m.slots = make(map[int]slotPrev)
 	}
 	base := "http://" + c.BackendAddr
@@ -369,6 +370,7 @@ func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats
 	// и в нём больше, чем в /slots: одиночный запрос идёт вне слотов.
 	if metricsCode == 200 && looksLikeJSON(metricsBody) && applyStrata(b, metricsBody) {
 		m.strata = true
+		m.maya = b.Engine == "maya"
 		clear(m.slots)
 		return b
 	}
@@ -379,7 +381,7 @@ func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats
 		pm := parseProm(metricsBody)
 		b.Metrics = len(pm) > 0
 		if b.Metrics {
-			m.strata = false
+			m.strata, m.maya = false, false
 		}
 		b.Processing = int(pm["llamacpp:requests_processing"])
 		b.Deferred = int(pm["llamacpp:requests_deferred"])
@@ -404,9 +406,15 @@ func (m *monitor) sampleBackend(c *Config, pid int, now time.Time) *backendStats
 	}
 	if m.strata {
 		b.Engine = "strata"
+		if m.maya {
+			b.Engine = "maya"
+		}
 		b.GenLiveTPS = nil // В /slots нет одиночных запросов, общая скорость неизвестна.
 		if b.Error == "" {
 			b.Error = "Метрики Strata недоступны"
+			if m.maya {
+				b.Error = "Метрики Maya недоступны"
+			}
 		}
 	}
 	return b
